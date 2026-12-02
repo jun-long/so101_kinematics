@@ -1,0 +1,6 @@
+# generated / large: re-create with the scripts (see README)
+data/
+outputs/
+__pycache__/
+*.pyc
+.claude/

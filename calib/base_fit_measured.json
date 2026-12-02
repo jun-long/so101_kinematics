@@ -1,0 +1,21 @@
+{
+ "pan_axis_in_marker_frame_mm": [
+  0.0,
+  210.0
+ ],
+ "base_yaw_deg": 7.9,
+ "grasp_point_offset_in_tip_frame_mm": [
+  -35.0,
+  -4.4
+ ],
+ "n_grasps": 156,
+ "inliers": 145,
+ "residual_mm_median": 11.829447732823716,
+ "residual_mm_p90": 21.80103750060063,
+ "grasp_tip_z_mm_median": -4.483776975343245,
+ "red_zone_center_marker_frame_mm": [
+  211.5,
+  390.9
+ ],
+ "pan_axis_fixed": true
+}

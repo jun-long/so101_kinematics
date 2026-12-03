@@ -101,6 +101,7 @@ python scripts/run_real.py --speed 1.0 --yes
 | `pickN_photo.png` | 第 N 次拍的照片 |
 | `pickN_overlay.png` | 偵測結果加上規劃路徑（綠線 = 夾取瞬間的手臂姿勢，藍線 = 夾取點的移動路徑） |
 | `pickN_traj.json` | 送給手臂的每一格關節角度 |
+| `run.mp4` | 整段執行的相機錄影（30 fps，手臂動作過程也有），接相機時自動錄；`real_run.record_video: false` 或加 `--no-video` 關閉。用 `--image` 時不會錄 |
 | `log.json` | 每一次夾取的紀錄：方塊座標、格位、紅框各格的黑色比例 `slots_dark`、夾爪讀值 `gripper_after_close`、是否沒夾到或中途放棄 |
 
 ---

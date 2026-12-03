@@ -18,6 +18,9 @@ arm stops where it is, then (after Enter) goes back to rest slowly.
 
 !! The torque is turned OFF when the program exits (lerobot default), so the arm must end at the rest
 pose resting on itself. Use --keep-torque to keep holding. Keep a hand near the arm the first times. !!
+
+The camera is recorded the whole time to outputs/real_run/<time>/run.mp4 (config real_run.record_video,
+or --no-video).
 """
 
 from __future__ import annotations
@@ -43,10 +46,13 @@ from scripts.sim_run import draw_overlay  # noqa: E402
 
 # ------------------------------------------------------------------------------------ devices
 class Camera:
-    """lerobot OpenCV camera, or a still image (--image) for offline tests. Returns BGR 640x480."""
+    """lerobot OpenCV camera, or a still image (--image) for offline tests. Returns BGR 640x480.
 
-    def __init__(self, args, cfg):
-        self.still = None
+    With video=path, a background thread reads the camera all the time and writes every frame to an
+    mp4 (the whole run, arm moving included); grab() then returns the next frame after the call."""
+
+    def __init__(self, args, cfg, video: Path | None = None):
+        self.still, self.writer, self.thread = None, None, None
         if args.image:
             self.still = cv2.imread(args.image)
             if self.still is None:
@@ -57,19 +63,56 @@ class Camera:
 
         src = int(args.camera) if str(args.camera).isdigit() else args.camera
         w, h = cfg["image"]["width"], cfg["image"]["height"]
-        self.cam = OpenCVCamera(OpenCVCameraConfig(index_or_path=src, fps=30, width=w, height=h,
+        self.fps = 30
+        self.cam = OpenCVCamera(OpenCVCameraConfig(index_or_path=src, fps=self.fps, width=w, height=h,
                                                    color_mode=ColorMode.BGR))
         self.cam.connect()
+        if video is not None:
+            import threading
+            self.writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), self.fps, (w, h))
+            self.lock, self.stop = threading.Lock(), threading.Event()
+            self.last, self.last_t = None, 0.0
+            self.thread = threading.Thread(target=self._record, daemon=True)
+            self.thread.start()
+
+    def _record(self):
+        t0, written = time.perf_counter(), 0
+        while not self.stop.is_set():
+            try:
+                f = self.cam.read()
+            except Exception as e:  # keep the run going even if one read fails
+                print("camera read failed:", e)
+                time.sleep(0.05)
+                continue
+            now = time.perf_counter()
+            with self.lock:
+                self.last, self.last_t = f, now
+            # keep the video in real time: repeat a frame if the camera delivered late
+            n = max(1, int(round((now - t0) * self.fps)) - written)
+            for _ in range(n):
+                self.writer.write(f)
+            written += n
 
     def grab(self):
         if self.still is not None:
             return self.still.copy()
-        for _ in range(5):  # drop frames buffered while the arm was moving
-            self.cam.read()
-        return self.cam.read()
+        if self.thread is None:
+            for _ in range(5):  # drop frames buffered while the arm was moving
+                self.cam.read()
+            return self.cam.read()
+        t = time.perf_counter() + 0.2  # a frame taken after the arm has stopped
+        while True:
+            with self.lock:
+                if self.last is not None and self.last_t > t:
+                    return self.last.copy()
+            time.sleep(0.01)
 
     def close(self):
         if self.still is None:
+            if self.thread is not None:
+                self.stop.set()
+                self.thread.join(timeout=2)
+                self.writer.release()
             self.cam.disconnect()
 
 
@@ -173,6 +216,7 @@ def main():
                     help="gripper reading after closing below this = nothing grasped "
                          "(default: robot.gripper_holding_min in config, else 5)")
     ap.add_argument("--keep-torque", action="store_true", help="keep the motors powered when exiting")
+    ap.add_argument("--no-video", action="store_true", help="do not record the camera to run.mp4")
     ap.add_argument("--out", default=str(ROOT / "outputs" / "real_run"))
     args = ap.parse_args()
     if args.image:
@@ -199,7 +243,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     log = {"args": vars(args), "picks": []}
 
-    cam = Camera(args, cfg)
+    video = None if (args.image or args.no_video or not rc.get("record_video", True)) else out / "run.mp4"
+    cam = Camera(args, cfg, video)
     arm = Arm(args, cfg)
     live = arm.robot is not None
     print(f"robot: {'CONNECTED' if live else 'not connected (dry run)'}   "
@@ -319,6 +364,8 @@ def main():
         arm.close()
         cam.close()
         print("log ->", out / "log.json")
+        if video is not None:
+            print("video ->", video)
 
 
 if __name__ == "__main__":

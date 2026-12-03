@@ -9,6 +9,8 @@
     "speed": 0.5,
     "_speed_note": "1.0 = motion.fps 全速；0.5 = 半速",
     "max_picks": 4,
+    "record_video": true,
+    "_record_video_note": "true = 整段執行過程的相機畫面存成 outputs/real_run/<時間>/run.mp4 (--no-video 可關)",
     "hover_check": true,
     "_hover_check_note": "true = 每顆先停在方塊上方，問對準了才往下",
     "confirm_each_pick": true,

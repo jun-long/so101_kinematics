@@ -145,6 +145,7 @@ python scripts/run_real.py --speed 1.0 --yes
 | 紅框偵測不到（log 顯示 `red zone NOT seen`） | 確認 `place.center_marker_mm`；或把 `vision.red_zone_max_dist_mm` 調大 |
 | 放下的方塊歪斜、角超出紅框 | `place.align_to_zone` 設 `true`（預設；放下前轉手腕讓方塊邊與紅框平行） |
 | 第一顆放太中間，第二顆沒抓（`red zone full`） | `place.first_slot_shift_mm` 調大（目前 5；第一格往紅框靠手臂的邊移） |
+| 第二顆放的位置要調 | `place.second_slot_shift_mm`（正 = 往紅框遠邊，負 = 往中間） |
 | 空的格位被當成「已有方塊」 | `place.slot_max_dark` 調大（目前 0.06；看 `log.json` 的 `slots_dark`） |
 | 已有方塊的格位被當成「空的」 | `place.slot_max_dark` 調小 |
 | 紅框只想放 1 顆，或想放更多顆 | `place.slot_min_gap_mm`、`place.slot_margin_mm`、`place.size_mm` |

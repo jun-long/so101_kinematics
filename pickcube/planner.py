@@ -50,14 +50,15 @@ def place_slots(cfg, center_xy) -> list[np.ndarray]:
 
     c = np.asarray(center_xy, float)[:2]
     slots = [c + a * up + b * right for a in along(L) for b in along(W)]
-    # the first slot (nearest the robot, filled first) moves this much further towards the red
-    # outline's robot-side edge, so the first cube leaves the far slot clearly free
-    shift = float(pc.get("first_slot_shift_mm", 0.0))
-    if shift and len(slots) > 1:
-        i = min(range(len(slots)), key=lambda k: float(np.hypot(*slots[k])))
-        d = slots[i] - c
-        if np.linalg.norm(d) > 1e-6:
-            slots[i] = slots[i] + shift * d / np.linalg.norm(d)
+    # first slot (nearest the robot, filled first) / second slot (the other one): moved this much
+    # further out along the line from the zone center (+ = towards the red outline's edge, - = inwards)
+    if len(slots) > 1:
+        i1 = min(range(len(slots)), key=lambda k: float(np.hypot(*slots[k])))
+        for k in range(len(slots)):
+            shift = float(pc.get("first_slot_shift_mm" if k == i1 else "second_slot_shift_mm", 0.0))
+            d = slots[k] - c
+            if shift and np.linalg.norm(d) > 1e-6:
+                slots[k] = slots[k] + shift * d / np.linalg.norm(d)
     return slots
 
 

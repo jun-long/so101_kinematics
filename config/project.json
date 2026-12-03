@@ -108,6 +108,8 @@
   "place": {
     "_note": "紅色區域：優先用顏色偵測；偵測不到時用 fallback_mm (base frame)。使用者量測：約 100 x 50 mm，左緣在 ID2 左緣往中間 5 mm",
     "release_z_mm": 45.0,
+    "align_to_zone": true,
+    "_align_note": "true = 放下前轉手腕，讓方塊的邊跟紅框的邊平行 (轉不到時維持原本角度)；false = 夾起時什麼角度就什麼角度放",
     "slot_margin_mm": 10.0,
     "slot_min_gap_mm": 15.0,
     "slot_max_dark": 0.06,

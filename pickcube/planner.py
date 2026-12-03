@@ -161,9 +161,24 @@ def plan_pick_place(kin: SO101, cube_xyz, cube_yaw, place_xy, cfg, max_step_deg:
         return res.q
 
     def place_q():
-        """Above the red zone, keeping the wrist roll if possible (a held cube may be set down at
-        any roll, so other rolls are tried next, nearest first)."""
+        """Above the red zone. With place.align_to_zone (default), the wrist roll turns the held cube
+        so its faces are parallel to the red outline (the jaws close on two opposite faces, so the
+        jaw direction = a face normal); otherwise / if that is not reachable, the wrist roll is kept
+        (other rolls are tried next, nearest first)."""
         r0 = cur()["wrist_roll"]
+        if cfg["place"].get("align_to_zone", True):
+            from .vision import marker_frame
+
+            up, _ = marker_frame(cfg)
+            zone_yaw = float(np.rad2deg(np.arctan2(up[1], up[0])))
+            # 3 deg pitch tolerance, as cart_move's retry: the turned wrist sometimes misses 2 deg
+            res = held.ik(P["place_hover"], g_closed, zone_yaw, pitch_deg=p_place, prev_roll=r0, prev_q=cur(),
+                          tol_deg=3.0)
+            if res.ok and held.ik(P["release"], g_closed, None, pitch_deg=p_place, roll_q=res.q["wrist_roll"],
+                                  prev_q=res.q, tol_deg=3.0).ok:
+                d = (held.jaw_dir_world_deg(res.q) - zone_yaw + 45) % 90 - 45
+                if abs(d) < 3:
+                    return res.q
         lo, hi = kin.limits["wrist_roll"]
         rolls = sorted({r0, *[r0 + k * 90 for k in (-2, -1, 1, 2)], 0.0}, key=lambda r: abs(r - r0))
         last = None

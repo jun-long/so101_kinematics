@@ -180,9 +180,13 @@ def run_episode(cfg, rng, args, idx, out: Path):
     ep.hold(0.5)
     final = ep.cube_poses()
     half = cfg["cube"]["size_mm"] / 2
+    from pickcube.vision import marker_frame
+    zup, _ = marker_frame(cfg)
+    zone_yaw = np.rad2deg(np.arctan2(zup[1], zup[0]))
     log["cubes_final"] = [{"xy": p[:2].round(1).tolist(), "z": round(float(p[2]), 1), "upright": bool(up > 0.95),
+                           "yaw_vs_zone_deg": round(float((yaw - zone_yaw + 45) % 90 - 45), 1),
                            "in_red_zone": bool(mj_sim.in_red_zone(cfg, p[:2])),
-                           "on_table": bool(p[2] < half + 5)} for p, _, up in final]
+                           "on_table": bool(p[2] < half + 5)} for p, yaw, up in final]
     # a cube only counts if it stands on the table inside the red zone (not stacked / tipped over)
     log["success"] = all(c["in_red_zone"] and c["on_table"] for c in log["cubes_final"])
     ep.close()

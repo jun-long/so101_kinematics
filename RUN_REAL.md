@@ -143,6 +143,7 @@ python scripts/run_real.py --speed 1.0 --yes
 | 夾爪旁邊的方塊被遮掉、偵測不到 | `vision.robot_mask_tip_radius_mm` 調小（目前 25） |
 | 手臂的黑色馬達被當成方塊 | `vision.robot_mask_radius_mm`／`robot_mask_tip_radius_mm` 調大 |
 | 紅框偵測不到（log 顯示 `red zone NOT seen`） | 確認 `place.center_marker_mm`；或把 `vision.red_zone_max_dist_mm` 調大 |
+| 放下的方塊歪斜、角超出紅框 | `place.align_to_zone` 設 `true`（預設；放下前轉手腕讓方塊邊與紅框平行） |
 | 空的格位被當成「已有方塊」 | `place.slot_max_dark` 調大（目前 0.06；看 `log.json` 的 `slots_dark`） |
 | 已有方塊的格位被當成「空的」 | `place.slot_max_dark` 調小 |
 | 紅框只想放 1 顆，或想放更多顆 | `place.slot_min_gap_mm`、`place.slot_margin_mm`、`place.size_mm` |

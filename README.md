@@ -98,6 +98,35 @@ python scripts/eval_sim_policy.py <model> --trials 20 --true-state   # 給真實
 
 評估時方塊在**任務區域內均勻隨機**（同一個 seed = 同一組配置），跟訓練資料同一個範圍。
 
+## 在其他電腦訓練
+
+資料集（`data/`）已經放在這個 repo 裡，**只訓練不需要 so101_kinematics，也不需要 MuJoCo**，有 lerobot 就可以：
+
+```bash
+git clone https://github.com/jun-long/so101_state_act.git ~/so101_state_act
+cd ~/so101_state_act
+conda activate lerobot        # lerobot 0.7.x
+lerobot-train \
+  --dataset.repo_id=group1/sim_state_act_v2 --dataset.root=data/sim_state_act_v2 \
+  --dataset.eval_split=0.1 --eval_steps=5000 \
+  --policy.type=act --policy.device=cuda --policy.push_to_hub=false \
+  --batch_size=64 --steps=100000 --save_freq=5000 \
+  --output_dir=outputs/train/act_v2 --job_name=act_v2 2>&1 | tee outputs/train_act_v2.log
+```
+
+（v1 資料集：把 `sim_state_act_v2` 換成 `sim_state_act`。）
+
+**模擬驗證 / 產生新資料**才需要 so101_kinematics（`~/so101_kinematics`，或設定 `SO101_KIN_ROOT`）和 MuJoCo：
+
+```bash
+python scripts/validate_checkpoints.py outputs/train/act_v2 --log outputs/train_act_v2.log --trials 40
+```
+
+| 資料集 | 段數 | 說明 |
+|---|---|---|
+| `data/sim_state_act` | 367 | v1：格點 × 固定 4 個 yaw，1 輪 |
+| `data/sim_state_act_v2` | 約 3,300 | v2：117 格 × 4 個 yaw 區間 × 8 輪，位置與 yaw 隨機 |
+
 ## 注意
 
 - 模型只看第一幀的座標，中途方塊被撞歪或沒夾到，它不知道（只能從夾爪角度判斷有沒有夾到）。

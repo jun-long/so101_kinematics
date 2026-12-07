@@ -1,0 +1,115 @@
+"""Run a trained state-only policy (ACT / diffusion trained with lerobot-train) in the MuJoCo scene.
+
+Each trial: random camera + 1-2 cubes at RANDOM positions/yaw (not the training grid) ->
+the first camera image goes through the same perception as the dataset (ArUco selfcal, cube
+detection) -> observation.environment_state -> the policy drives the arm at 30 fps from
+observation.state + environment_state only -> success = every cube on the table in the red zone.
+
+    python scripts/eval_sim_policy.py outputs/train/act_state/checkpoints/last/pretrained_model --trials 20
+    python scripts/eval_sim_policy.py <model> --trials 3 --video     # mp4 per trial -> outputs/eval/
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from state_act.common import JOINTS, decode_cubes, encode_cubes  # noqa: E402
+from state_act.sim import RecEpisode, mj_sim, perceive, pick_camera, red_zone_from_cfg  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("model", help="pretrained_model folder of a lerobot-train checkpoint")
+    ap.add_argument("--trials", type=int, default=20)
+    ap.add_argument("--cubes", type=int, default=0, help="cubes per trial (0 = random 1-2)")
+    ap.add_argument("--seed", type=int, default=1000, help="different from the dataset seeds")
+    ap.add_argument("--seconds", type=float, default=40.0, help="max time per trial")
+    ap.add_argument("--true-state", action="store_true", help="give the policy the true cube poses (no perception error)")
+    ap.add_argument("--video", action="store_true")
+    ap.add_argument("--out", default=str(ROOT / "outputs" / "eval"))
+    ap.add_argument("--device", default=None)
+    args = ap.parse_args()
+
+    import torch
+    from lerobot.policies.factory import get_policy_class, make_pre_post_processors
+    from lerobot.configs.policies import PreTrainedConfig
+    from pickcube.config import load_config
+    from pickcube.sim_scene import sample_cubes
+    from pickcube.vision import work_polygon_world
+
+    pcfg = PreTrainedConfig.from_pretrained(args.model)
+    device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
+    pcfg.device = device
+    policy = get_policy_class(pcfg.type).from_pretrained(args.model, config=pcfg).to(device).eval()
+    pre, post = make_pre_post_processors(pcfg, pretrained_path=args.model,
+                                         preprocessor_overrides={"device_processor": {"device": device}})
+
+    cfg = load_config()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(args.seed)
+    poly, rz = work_polygon_world(cfg), red_zone_from_cfg(cfg)
+    fps = cfg["motion"]["fps"]
+    results = []
+    for t in range(args.trials):
+        n = args.cubes or int(rng.integers(1, 3))
+        cubes = sample_cubes(rng, cfg, n, poly, rz, min_gap=60.0)
+        cam = pick_camera(cfg, rng)
+        ep = RecEpisode(cfg, cubes, cam)
+        if args.video:
+            import cv2
+            import mujoco
+
+            ep.side_r = mujoco.Renderer(ep.m, 480, 640)
+            ep.vid = cv2.VideoWriter(str(out / f"trial_{t:03d}.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps, (1280, 480))
+        per = perceive(ep.camera_image(), cfg, ep.kin, ep.state(), "selfcal")
+        det = [(c.xyz[0], c.xyz[1], c.yaw_deg) for c in per.cubes] if not per.error else []
+        env = encode_cubes(cubes if args.true_state else det)
+        policy.reset()
+        t0 = time.time()
+        steps = int(args.seconds * fps)
+        still = 0
+        for k in range(steps):
+            s = np.array([ep.state()[j] for j in JOINTS], np.float32)
+            obs = {"observation.state": torch.from_numpy(s)[None],
+                   "observation.environment_state": torch.from_numpy(env)[None]}
+            with torch.inference_mode():
+                a = post(policy.select_action(pre(obs)))
+            a = a.squeeze(0).cpu().numpy()
+            ep.cmd(dict(zip(JOINTS, map(float, a))))
+            # stop early once every cube is placed and the arm has been still for 1 s
+            if k % fps == 0 and k > 5 * fps:
+                ok, _ = ep.success()
+                still = still + 1 if ok and np.abs(a - s).max() < 1.0 else 0
+                if still >= 2:
+                    break
+        ok, final = ep.success()
+        ep.hold(0.5)
+        ok, final = ep.success()
+        r = {"trial": t, "success": ok, "cubes_true": [list(map(float, c)) for c in cubes],
+             "detected": [list(map(float, c)) for c in decode_cubes(encode_cubes(det))] if det else [],
+             "final": final, "seconds_sim": round((k + 1) / fps, 1), "wall_s": round(time.time() - t0, 1)}
+        results.append(r)
+        ep.close()
+        print(f"trial {t:3d}: {'OK  ' if ok else 'FAIL'} cubes={n} detected={len(det)} "
+              f"final={[(f[0], f[1]) for f in final]} ({r['seconds_sim']} s sim)", flush=True)
+    n_ok = sum(r["success"] for r in results)
+    n_c = sum(len(r["final"]) for r in results)
+    c_ok = sum(z and tb for r in results for _, z, tb in r["final"])
+    summary = {"model": args.model, "trials": len(results), "success": n_ok, "cubes": n_c, "cubes_placed": c_ok,
+               "true_state": args.true_state, "results": results}
+    (out / "summary.json").write_text(json.dumps(summary, indent=1, default=float))
+    print(f"\nsuccessful trials {n_ok}/{len(results)}   cubes placed {c_ok}/{n_c}   -> {out / 'summary.json'}")
+
+
+if __name__ == "__main__":
+    main()

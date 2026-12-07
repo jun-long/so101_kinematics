@@ -125,7 +125,7 @@ python scripts/validate_checkpoints.py outputs/train/act_v2 --log outputs/train_
 | 資料集 | 段數 | 說明 |
 |---|---|---|
 | `data/sim_state_act` | 367 | v1：格點 × 固定 4 個 yaw，1 輪 |
-| `data/sim_state_act_v2` | 約 3,300 | v2：117 格 × 4 個 yaw 區間 × 8 輪，位置與 yaw 隨機 |
+| `data/sim_state_act_v2` | 3,344（1,796,259 幀） | v2：117 格 × 4 個 yaw 區間 × 8 輪，位置與 yaw 隨機 |
 
 ## 注意
 

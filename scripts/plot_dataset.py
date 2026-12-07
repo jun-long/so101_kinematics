@@ -1,0 +1,127 @@
+"""Where are the cubes in the generated dataset? Top view (seen from behind the robot: forward = up,
+robot's left = left), one square per grid point.
+
+    python scripts/plot_dataset.py [--root data/sim_state_act]  -> outputs/dataset_heatmap.png
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from state_act.common import decode_cubes  # noqa: E402
+from state_act.sim import marker_grid, red_zone_from_cfg  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", default=str(ROOT / "data" / "sim_state_act"))
+    ap.add_argument("--grid-mm", type=float, default=30.0)
+    ap.add_argument("--out", default=str(ROOT / "outputs" / "dataset_heatmap.png"))
+    args = ap.parse_args()
+
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import pandas as pd
+    from matplotlib.patches import Polygon
+    from pickcube.config import load_config
+    from pickcube.vision import marker_frame, marker_world_corners
+
+    cfg = load_config()
+    grid, _ = marker_grid(cfg, args.grid_mm)
+    G = np.array(grid)
+    root = Path(args.root)
+    df = pd.concat([pd.read_parquet(f, columns=["episode_index", "frame_index", "cube_true", "observation.environment_state"])
+                    for f in sorted(glob.glob(str(root / "data/chunk-*/*.parquet")))])
+    first = df[df.frame_index == 0]
+
+    def nearest(xy):
+        return int(np.argmin(np.hypot(G[:, 0] - xy[0], G[:, 1] - xy[1])))
+
+    saved = np.zeros(len(G))
+    yaw_true, yaw_det = [], []
+    for t, e in zip(first["cube_true"], first["observation.environment_state"]):
+        for ct, cd in zip(decode_cubes(t), decode_cubes(e)):
+            saved[nearest(ct)] += 1
+            yaw_true.append(ct[2])
+            yaw_det.append(cd[2])
+    failed = np.zeros(len(G))
+    log = root.parent / f"{root.name}_gen_log.jsonl"
+    n_fail = 0
+    if log.exists():
+        for line in log.read_text().splitlines():
+            d = json.loads(line)
+            if not d["saved"]:
+                n_fail += 1
+                for c in d["cubes"]:
+                    failed[nearest(c)] += 1
+
+    up, right = marker_frame(cfg)
+    half = args.grid_mm / 2
+    sq = np.array([[-half, -half], [half, -half], [half, half], [-half, half]])
+    cell = [(sq[:, :1] * up + sq[:, 1:] * right) + g for g in G]  # grid squares, along the marker edges
+    to_plot = lambda P: np.column_stack([-P[:, 1], P[:, 0]])  # (x fwd, y left) -> plot (left, up)
+
+    fig, ax = plt.subplots(1, 3, figsize=(16, 5.4), gridspec_kw={"width_ratios": [1, 1, 0.8]})
+    panels = [(saved, "Blues", f"cubes in saved episodes ({int(saved.sum())} cubes, {len(first)} episodes)"),
+              (failed, "Oranges", f"cubes in failed attempts ({n_fail} episodes, not saved)")]
+    for a, (val, cmap, title) in zip(ax[:2], panels):
+        cm = plt.get_cmap(cmap)
+        vmax = max(val.max(), 1)
+        for c, v in zip(cell, val):
+            a.add_patch(Polygon(to_plot(c), closed=True, fc=cm(0.08 + 0.92 * v / vmax) if v else "#f4f4f4",
+                                ec="white", lw=1.5))
+        for mid, corners in marker_world_corners(cfg).items():
+            a.add_patch(Polygon(to_plot(corners[:, :2]), closed=True, fc="#222", ec="none"))
+            m = corners[:, :2].mean(0)
+            a.text(-m[1], m[0], f"ID{mid}", color="white", ha="center", va="center", fontsize=8)
+        cx, cy, w, h = red_zone_from_cfg(cfg)
+        rz = np.array([[-h / 2, -w / 2], [h / 2, -w / 2], [h / 2, w / 2], [-h / 2, w / 2]])
+        rz = rz[:, :1] * up + rz[:, 1:] * right + [cx, cy]
+        a.add_patch(Polygon(to_plot(rz), closed=True, fc="none", ec="#c62828", lw=2))
+        a.text(-cy, cx, "red\nzone", color="#c62828", ha="center", va="center", fontsize=8)
+        a.plot(0, 0, "k+", ms=14, mew=2)
+        a.text(0, -18, "pan axis", ha="center", va="top", fontsize=8)
+        a.set_aspect("equal")
+        a.autoscale_view()
+        a.set_xlim(-235, 275)
+        a.set_ylim(-45, 425)
+        a.set_title(title, fontsize=11)
+        a.set_xlabel("robot's left  <-  y (mm)  ->  robot's right")
+        a.set_ylabel("x forward (mm)")
+        a.set_xticks(a.get_xticks())
+        a.set_xticklabels([f"{-t + 0:g}" for t in a.get_xticks()])
+        a.grid(False)
+        sm = plt.cm.ScalarMappable(cmap=cm, norm=plt.Normalize(0, vmax))
+        fig.colorbar(sm, ax=a, fraction=0.035, pad=0.02, label="cubes per grid point")
+    bins = np.arange(-45, 46, 5)
+    ax[2].hist(yaw_true, bins=bins, color="#9ab8d8", ec="white", label="true yaw")
+    ax[2].hist(yaw_det, bins=bins, histtype="step", color="#1f3b63", lw=2, label="detected yaw (env_state)")
+    ax[2].set_xlabel("cube yaw in the base frame (deg, mod 90)")
+    ax[2].set_ylabel("cubes")
+    ax[2].set_title("yaw distribution", fontsize=11)
+    ax[2].legend(fontsize=9, frameon=False)
+    for s in ("top", "right"):
+        ax[2].spines[s].set_visible(False)
+    fig.tight_layout()
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(args.out, dpi=120)
+    print(f"grid points {len(G)}, with a saved cube {int((saved > 0).sum())}, never saved {int((saved == 0).sum())};"
+          f" per point min {int(saved.min())} median {int(np.median(saved))} max {int(saved.max())} -> {args.out}")
+    never = [tuple(np.round(G[i]).astype(int)) for i in np.where(saved == 0)[0]]
+    if never:
+        print("never saved:", never)
+
+
+if __name__ == "__main__":
+    main()

@@ -247,6 +247,10 @@ def main():
     features = {**hw_to_dataset_features(robot.action_features, "action", use_videos),
                 **hw_to_dataset_features(robot.observation_features, "observation", use_videos)}
     if args.resume:
+        # newer lerobot versions refuse resume without an explicit root: use the default cache folder
+        if args.root is None:
+            from lerobot.utils.constants import HF_LEROBOT_HOME
+            args.root = HF_LEROBOT_HOME / args.repo_id
         ds = LeRobotDataset.resume(args.repo_id, root=args.root, image_writer_threads=4)
     else:
         ds = LeRobotDataset.create(args.repo_id, cfg["motion"]["fps"], features, root=args.root,

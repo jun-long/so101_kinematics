@@ -35,26 +35,38 @@
 ```bash
 conda activate lerobot
 cd ~/so101_state_act
-python scripts/gen_sim_dataset.py --dry-run                 # 只算網格點數與段數
-python scripts/gen_sim_dataset.py --workers 8               # 1 輪 = 網格點 x 4 個 yaw
-python scripts/gen_sim_dataset.py --workers 8 --rounds 3 --resume   # 補到 3 輪（換相機、換第 2 顆）
+python scripts/gen_sim_dataset.py --dry-run --rounds 8          # 只算格子數與段數
+python scripts/gen_sim_dataset.py --rounds 8 --workers 8        # v2：8 輪，約 3,600 段
+python scripts/gen_sim_dataset.py --rounds 8 --workers 8 --resume   # 中斷後接續
+python scripts/plot_dataset.py --root data/sim_state_act_v2     # 方塊分佈圖
 ```
 
-- **第 1 顆**：在 4 個 marker 中心圍成的範圍內，每 30 mm 一個格點（扣掉紅框、marker 附近、手臂底座），每點跑 4 個 yaw（相對 marker 邊 22.5 / 45 / 67.5 / 90°）。
-- **第 2 顆**：50% 機率加入，放在另一個隨機格點（距離 ≥ 60 mm），yaw 隨機。
+**任務區域** = 4 個 marker 中心圍成的長方形，扣掉方塊實際放不進去的地方：
+- marker 卡片：在 marker 座標中，離 marker 中心 46 mm 以內不放（22.5 + 方塊半對角線 21.2 + 2 mm，任何 yaw 都不會壓到）
+- 手臂底座：離轉軸 110 mm 以內不放
+- 紅框紙：紅框周圍不放
+
+**v2 取樣（`--sampling cells`，預設，輸出 `data/sim_state_act_v2/`）**
+- 任務區域切成約 30 mm 的方格（117 格）。
+- 每一輪、每一格、每一個 yaw 區間（0–22.5 / 22.5–45 / 45–67.5 / 67.5–90°，相對 marker 邊）各跑一段：第 1 顆方塊在格子內**隨機位置**，yaw 在區間內**隨機**。
+- 所以每一格每一輪都有 4 段，而且每輪都是新的位置和角度，不是重複同樣的點。
+- **第 2 顆**：50% 機率加入，在任務區域內任意位置（距離第 1 顆 ≥ 60 mm），yaw 隨機。
 - **相機**：每段隨機位置、角度、焦距。手臂、紅框、marker 固定。
-- **只存成功的段落**：兩顆都放進紅框、在桌面上；而且第一幀要偵測到每一顆方塊。
-- 輸出：`data/sim_state_act/`（LeRobot v3 資料集）和 `data/sim_state_act_gen_log.jsonl`（每一段的紀錄，成功或失敗都有）。
-- 中斷後加 `--resume` 接續，已經跑過的段落會跳過。
+- **只存成功的段落**：方塊都放進紅框、在桌面上，且第一幀偵測到每一顆方塊。
+
+**v1 取樣（`--sampling grid`，輸出 `data/sim_state_act/`）**：第 1 顆固定在格點上，yaw 固定 22.5 / 45 / 67.5 / 90°。範圍較小，只覆蓋 117 格中的 76 格。
 
 | 參數 | 預設 | 說明 |
 |---|---|---|
-| `--grid-mm` | 30 | 格點間距 |
-| `--yaws` | `22.5,45,67.5,90` | 每個格點的 yaw（相對 marker 邊） |
+| `--sampling` | `cells` | `cells` = v2，`grid` = v1 |
+| `--grid-mm` | 30 | 格子大小 |
+| `--yaw-bins` | 4 | v2：yaw 分幾個區間 |
 | `--p-two` | 0.5 | 加第 2 顆的機率 |
-| `--rounds` | 1 | 整個網格重複幾輪 |
+| `--rounds` | 1 | 跑幾輪 |
 | `--workers` | 4 | 平行的模擬數 |
 | `--limit` | — | 只跑前 N 段（測試用） |
+
+輸出：LeRobot v3 資料集，加上 `<資料集>_gen_log.jsonl`（每段成功或失敗的原因）。
 
 ## 2. 訓練 ACT
 
@@ -70,13 +82,21 @@ ACT 在沒有影像時，會用 `observation.environment_state` 當輸入（lero
 
 ## 3. 在模擬裡評估
 
+選最好的 checkpoint（驗證集 loss + 模擬成功率）：
+
+```bash
+python scripts/validate_checkpoints.py outputs/train/act_50k --log outputs/train_act_50k.log --trials 40
+```
+
+單一模型：
+
 ```bash
 python scripts/eval_sim_policy.py outputs/train/act_state/checkpoints/last/pretrained_model --trials 20
 python scripts/eval_sim_policy.py <model> --trials 3 --video          # 存影片到 outputs/eval/
 python scripts/eval_sim_policy.py <model> --trials 20 --true-state   # 給真實座標，看偵測誤差的影響
 ```
 
-評估時方塊位置是**完全隨機**（不在訓練網格上），用來看有沒有學會內插。
+評估時方塊在**任務區域內均勻隨機**（同一個 seed = 同一組配置），跟訓練資料同一個範圍。
 
 ## 注意
 

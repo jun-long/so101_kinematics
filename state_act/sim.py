@@ -57,6 +57,84 @@ def marker_grid(cfg, step_mm=30.0):
     return [tuple(map(float, p)) for p in pts if allowed(cfg, p)], float(cfg["markers"].get("base_yaw_deg", 0.0))
 
 
+# ------------------------------------------------------------------- region (v2: jittered cells)
+# The task region = the rectangle of the 4 marker centers. A cube may be anywhere in it except where
+# it physically cannot be: on a marker card, on the robot base, on the red-zone paper.
+MARKER_CLEAR = 46.0  # marker half size 22.5 + cube half diagonal 21.2 + 2: no overlap at any yaw
+BASE_CLEAR = 110.0
+
+
+def _marker_rect(cfg):
+    s = cfg["markers"]["size_mm"]
+    lay = np.array([v for v in cfg["markers"]["layout_mm"].values()], float) + s / 2  # marker centers
+    return lay.min(0), lay.max(0)
+
+
+def _to_marker(cfg, p):
+    """base -> marker frame (inverse of config.marker_to_base)."""
+    o = marker_to_base(cfg, [0.0, 0.0])
+    ex, ey = marker_to_base(cfg, [1.0, 0.0]) - o, marker_to_base(cfg, [0.0, 1.0]) - o
+    d = np.asarray(p, float)[:2] - o
+    return np.array([d @ ex, d @ ey])
+
+
+def in_region(cfg, p, marker_clear=MARKER_CLEAR, min_base=BASE_CLEAR) -> bool:
+    """Can a cube center be at p (base frame)? Inside the marker-center rectangle, clear of the marker
+    cards (square distance in the marker frame), the robot base and the red-zone paper."""
+    lo, hi = _marker_rect(cfg)
+    m = _to_marker(cfg, p)
+    if (m < lo).any() or (m > hi).any():
+        return False
+    s = cfg["markers"]["size_mm"]
+    lay = np.array([v for v in cfg["markers"]["layout_mm"].values()], float) + s / 2
+    if (np.abs(lay - m).max(1) < marker_clear).any():
+        return False
+    cx, cy, rw, rh = red_zone_from_cfg(cfg)
+    if abs(p[0] - cx) < (rh + 60) / 2 + 25 and abs(p[1] - cy) < (rw + 50) / 2 + 25:
+        return False
+    return float(np.hypot(*np.asarray(p)[:2])) >= min_base
+
+
+def region_cells(cfg, cell_mm=30.0):
+    """The marker-center rectangle cut into cells of ~cell_mm (marker frame). Returns a list of
+    (lo, hi) marker-frame corners, only cells with some allowed area."""
+    lo, hi = _marker_rect(cfg)
+    n = np.ceil((hi - lo) / cell_mm).astype(int)
+    size = (hi - lo) / n
+    cells = []
+    for i in range(n[0]):
+        for j in range(n[1]):
+            a = lo + size * [i, j]
+            b = a + size
+            probe = [marker_to_base(cfg, a + (b - a) * [u, v]) for u in np.linspace(0, 1, 5) for v in np.linspace(0, 1, 5)]
+            if any(in_region(cfg, q) for q in probe):
+                cells.append((a, b))
+    return cells
+
+
+def sample_in_cell(cfg, rng, cell, tries=200):
+    """A uniformly random allowed point (base frame) inside one marker-frame cell, or None."""
+    a, b = cell
+    for _ in range(tries):
+        p = marker_to_base(cfg, rng.uniform(a, b))
+        if in_region(cfg, p):
+            return tuple(map(float, p))
+    return None
+
+
+def sample_region(cfg, rng, n, min_gap=60.0, avoid=(), tries=2000):
+    """n uniformly random cube positions in the task region, >= min_gap apart (and from `avoid`)."""
+    lo, hi = _marker_rect(cfg)
+    out = []
+    for _ in range(tries):
+        if len(out) == n:
+            break
+        p = marker_to_base(cfg, rng.uniform(lo, hi))
+        if in_region(cfg, p) and all(np.hypot(*(p - np.asarray(q[:2]))) >= min_gap for q in [*avoid, *out]):
+            out.append(tuple(map(float, p)))
+    return out
+
+
 def pick_camera(cfg, rng, tilt_max=30.0):
     """A random camera that sees all 4 markers (as in mj_run)."""
     allpts = np.concatenate(list(marker_world_corners(cfg).values()))

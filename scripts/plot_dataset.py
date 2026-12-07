@@ -1,7 +1,7 @@
 """Where are the cubes in the generated dataset? Top view (seen from behind the robot: forward = up,
-robot's left = left), one square per grid point.
+robot's left = left), one square per ~30 mm cell of the task region (marker-center rectangle).
 
-    python scripts/plot_dataset.py [--root data/sim_state_act]  -> outputs/dataset_heatmap.png
+    python scripts/plot_dataset.py [--root data/sim_state_act]  -> outputs/<dataset>_heatmap.png
 """
 
 from __future__ import annotations
@@ -18,14 +18,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from state_act.common import decode_cubes  # noqa: E402
-from state_act.sim import marker_grid, red_zone_from_cfg  # noqa: E402
+from state_act.sim import _to_marker, marker_to_base, red_zone_from_cfg, region_cells  # noqa: E402
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=str(ROOT / "data" / "sim_state_act"))
     ap.add_argument("--grid-mm", type=float, default=30.0)
-    ap.add_argument("--out", default=str(ROOT / "outputs" / "dataset_heatmap.png"))
+    ap.add_argument("--out", default=None, help="default outputs/<dataset folder>_heatmap.png")
     args = ap.parse_args()
 
     import matplotlib
@@ -38,24 +38,26 @@ def main():
     from pickcube.vision import marker_frame, marker_world_corners
 
     cfg = load_config()
-    grid, _ = marker_grid(cfg, args.grid_mm)
-    G = np.array(grid)
+    cells = region_cells(cfg, args.grid_mm)
     root = Path(args.root)
+    args.out = args.out or str(ROOT / "outputs" / f"{root.name}_heatmap.png")
     df = pd.concat([pd.read_parquet(f, columns=["episode_index", "frame_index", "cube_true", "observation.environment_state"])
                     for f in sorted(glob.glob(str(root / "data/chunk-*/*.parquet")))])
     first = df[df.frame_index == 0]
 
-    def nearest(xy):
-        return int(np.argmin(np.hypot(G[:, 0] - xy[0], G[:, 1] - xy[1])))
+    def nearest(xy):  # the cell (marker frame) containing xy
+        m = _to_marker(cfg, xy)
+        d = [np.abs((m - (a + b) / 2) / ((b - a) / 2)).max() for a, b in cells]
+        return int(np.argmin(d))
 
-    saved = np.zeros(len(G))
+    saved = np.zeros(len(cells))
     yaw_true, yaw_det = [], []
     for t, e in zip(first["cube_true"], first["observation.environment_state"]):
         for ct, cd in zip(decode_cubes(t), decode_cubes(e)):
             saved[nearest(ct)] += 1
             yaw_true.append(ct[2])
             yaw_det.append(cd[2])
-    failed = np.zeros(len(G))
+    failed = np.zeros(len(cells))
     log = root.parent / f"{root.name}_gen_log.jsonl"
     n_fail = 0
     if log.exists():
@@ -67,9 +69,8 @@ def main():
                     failed[nearest(c)] += 1
 
     up, right = marker_frame(cfg)
-    half = args.grid_mm / 2
-    sq = np.array([[-half, -half], [half, -half], [half, half], [-half, half]])
-    cell = [(sq[:, :1] * up + sq[:, 1:] * right) + g for g in G]  # grid squares, along the marker edges
+    cell = [np.array([marker_to_base(cfg, q) for q in ([a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]])])
+            for a, b in cells]  # cell squares in the base frame
     to_plot = lambda P: np.column_stack([-P[:, 1], P[:, 0]])  # (x fwd, y left) -> plot (left, up)
 
     fig, ax = plt.subplots(1, 3, figsize=(16, 5.4), gridspec_kw={"width_ratios": [1, 1, 0.8]})
@@ -79,7 +80,7 @@ def main():
         cm = plt.get_cmap(cmap)
         vmax = max(val.max(), 1)
         for c, v in zip(cell, val):
-            a.add_patch(Polygon(to_plot(c), closed=True, fc=cm(0.08 + 0.92 * v / vmax) if v else "#f4f4f4",
+            a.add_patch(Polygon(to_plot(c), closed=True, fc=cm(0.12 + 0.88 * v / vmax) if v else "#f4f4f4",
                                 ec="white", lw=1.5))
         for mid, corners in marker_world_corners(cfg).items():
             a.add_patch(Polygon(to_plot(corners[:, :2]), closed=True, fc="#222", ec="none"))
@@ -103,7 +104,7 @@ def main():
         a.set_xticklabels([f"{-t + 0:g}" for t in a.get_xticks()])
         a.grid(False)
         sm = plt.cm.ScalarMappable(cmap=cm, norm=plt.Normalize(0, vmax))
-        fig.colorbar(sm, ax=a, fraction=0.035, pad=0.02, label="cubes per grid point")
+        fig.colorbar(sm, ax=a, fraction=0.035, pad=0.02, label="cubes per cell")
     bins = np.arange(-45, 46, 5)
     ax[2].hist(yaw_true, bins=bins, color="#9ab8d8", ec="white", label="true yaw")
     ax[2].hist(yaw_det, bins=bins, histtype="step", color="#1f3b63", lw=2, label="detected yaw (env_state)")
@@ -116,12 +117,8 @@ def main():
     fig.tight_layout()
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(args.out, dpi=120)
-    print(f"grid points {len(G)}, with a saved cube {int((saved > 0).sum())}, never saved {int((saved == 0).sum())};"
-          f" per point min {int(saved.min())} median {int(np.median(saved))} max {int(saved.max())} -> {args.out}")
-    never = [tuple(np.round(G[i]).astype(int)) for i in np.where(saved == 0)[0]]
-    if never:
-        print("never saved:", never)
-
+    print(f"cells {len(cells)}, with a saved cube {int((saved > 0).sum())}, empty {int((saved == 0).sum())};"
+          f" per cell min {int(saved.min())} median {int(np.median(saved))} max {int(saved.max())} -> {args.out}")
 
 if __name__ == "__main__":
     main()

@@ -1,6 +1,7 @@
 """Run a trained state-only policy (ACT / diffusion trained with lerobot-train) in the MuJoCo scene.
 
-Each trial: random camera + 1-2 cubes at RANDOM positions/yaw (not the training grid) ->
+Each trial: random camera + 1-2 cubes uniformly random in the task region (the marker-center
+rectangle, minus markers / robot base / red zone; continuous positions and yaw) ->
 the first camera image goes through the same perception as the dataset (ArUco selfcal, cube
 detection) -> observation.environment_state -> the policy drives the arm at 30 fps from
 observation.state + environment_state only -> success = every cube on the table in the red zone.
@@ -23,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from state_act.common import JOINTS, decode_cubes, encode_cubes  # noqa: E402
-from state_act.sim import RecEpisode, mj_sim, perceive, pick_camera, red_zone_from_cfg  # noqa: E402
+from state_act.sim import RecEpisode, mj_sim, perceive, pick_camera, sample_region  # noqa: E402
 
 
 def main():
@@ -50,8 +51,6 @@ def evaluate(model, trials=20, cubes_n=0, seed=1000, seconds=40.0, true_state=Fa
     from lerobot.policies.factory import get_policy_class, make_pre_post_processors
     from lerobot.configs.policies import PreTrainedConfig
     from pickcube.config import load_config
-    from pickcube.sim_scene import sample_cubes
-    from pickcube.vision import work_polygon_world
 
     pcfg = PreTrainedConfig.from_pretrained(model)
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -64,12 +63,12 @@ def evaluate(model, trials=20, cubes_n=0, seed=1000, seconds=40.0, true_state=Fa
     out = Path(out or ROOT / "outputs" / "eval")
     out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
-    poly, rz = work_polygon_world(cfg), red_zone_from_cfg(cfg)
     fps = cfg["motion"]["fps"]
     results = []
     for t in range(trials):
         n = cubes_n or int(rng.integers(1, 3))
-        cubes = sample_cubes(rng, cfg, n, poly, rz, min_gap=60.0)
+        # uniformly random in the task region (marker-center rectangle), as the training cells
+        cubes = [(x, y, float(rng.uniform(-45, 45))) for x, y in sample_region(cfg, rng, n, min_gap=60.0)]
         cam = pick_camera(cfg, rng)
         ep = RecEpisode(cfg, cubes, cam)
         if video:

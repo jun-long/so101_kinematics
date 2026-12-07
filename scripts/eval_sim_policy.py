@@ -38,7 +38,14 @@ def main():
     ap.add_argument("--out", default=str(ROOT / "outputs" / "eval"))
     ap.add_argument("--device", default=None)
     args = ap.parse_args()
+    evaluate(args.model, args.trials, args.cubes, args.seed, args.seconds, args.true_state, args.video,
+             args.out, args.device)
 
+
+def evaluate(model, trials=20, cubes_n=0, seed=1000, seconds=40.0, true_state=False, video=False, out=None,
+             device=None, quiet=False) -> dict:
+    """Run `trials` sim trials of the policy in `model`; returns the summary (also -> out/summary.json).
+    The same seed gives the same cube layouts and cameras, so checkpoints are compared on equal terms."""
     import torch
     from lerobot.policies.factory import get_policy_class, make_pre_post_processors
     from lerobot.configs.policies import PreTrainedConfig
@@ -46,26 +53,26 @@ def main():
     from pickcube.sim_scene import sample_cubes
     from pickcube.vision import work_polygon_world
 
-    pcfg = PreTrainedConfig.from_pretrained(args.model)
-    device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
+    pcfg = PreTrainedConfig.from_pretrained(model)
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     pcfg.device = device
-    policy = get_policy_class(pcfg.type).from_pretrained(args.model, config=pcfg).to(device).eval()
-    pre, post = make_pre_post_processors(pcfg, pretrained_path=args.model,
+    policy = get_policy_class(pcfg.type).from_pretrained(model, config=pcfg).to(device).eval()
+    pre, post = make_pre_post_processors(pcfg, pretrained_path=model,
                                          preprocessor_overrides={"device_processor": {"device": device}})
 
     cfg = load_config()
-    out = Path(args.out)
+    out = Path(out or ROOT / "outputs" / "eval")
     out.mkdir(parents=True, exist_ok=True)
-    rng = np.random.default_rng(args.seed)
+    rng = np.random.default_rng(seed)
     poly, rz = work_polygon_world(cfg), red_zone_from_cfg(cfg)
     fps = cfg["motion"]["fps"]
     results = []
-    for t in range(args.trials):
-        n = args.cubes or int(rng.integers(1, 3))
+    for t in range(trials):
+        n = cubes_n or int(rng.integers(1, 3))
         cubes = sample_cubes(rng, cfg, n, poly, rz, min_gap=60.0)
         cam = pick_camera(cfg, rng)
         ep = RecEpisode(cfg, cubes, cam)
-        if args.video:
+        if video:
             import cv2
             import mujoco
 
@@ -73,10 +80,10 @@ def main():
             ep.vid = cv2.VideoWriter(str(out / f"trial_{t:03d}.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps, (1280, 480))
         per = perceive(ep.camera_image(), cfg, ep.kin, ep.state(), "selfcal")
         det = [(c.xyz[0], c.xyz[1], c.yaw_deg) for c in per.cubes] if not per.error else []
-        env = encode_cubes(cubes if args.true_state else det)
+        env = encode_cubes(cubes if true_state else det)
         policy.reset()
         t0 = time.time()
-        steps = int(args.seconds * fps)
+        steps = int(seconds * fps)
         still = 0
         for k in range(steps):
             s = np.array([ep.state()[j] for j in JOINTS], np.float32)
@@ -100,15 +107,20 @@ def main():
              "final": final, "seconds_sim": round((k + 1) / fps, 1), "wall_s": round(time.time() - t0, 1)}
         results.append(r)
         ep.close()
-        print(f"trial {t:3d}: {'OK  ' if ok else 'FAIL'} cubes={n} detected={len(det)} "
-              f"final={[(f[0], f[1]) for f in final]} ({r['seconds_sim']} s sim)", flush=True)
+        if not quiet:
+            print(f"trial {t:3d}: {'OK  ' if ok else 'FAIL'} cubes={n} detected={len(det)} "
+                  f"final={[(f[0], f[1]) for f in final]} ({r['seconds_sim']} s sim)", flush=True)
     n_ok = sum(r["success"] for r in results)
     n_c = sum(len(r["final"]) for r in results)
     c_ok = sum(z and tb for r in results for _, z, tb in r["final"])
-    summary = {"model": args.model, "trials": len(results), "success": n_ok, "cubes": n_c, "cubes_placed": c_ok,
-               "true_state": args.true_state, "results": results}
+    summary = {"model": str(model), "trials": len(results), "success": n_ok, "cubes": n_c, "cubes_placed": c_ok,
+               "true_state": true_state, "results": results}
     (out / "summary.json").write_text(json.dumps(summary, indent=1, default=float))
-    print(f"\nsuccessful trials {n_ok}/{len(results)}   cubes placed {c_ok}/{n_c}   -> {out / 'summary.json'}")
+    if not quiet:
+        print(f"\nsuccessful trials {n_ok}/{len(results)}   cubes placed {c_ok}/{n_c}   -> {out / 'summary.json'}")
+    del policy
+    torch.cuda.empty_cache()
+    return summary
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 robot's left = left), one square per ~30 mm cell of the task region (marker-center rectangle).
 
     python scripts/plot_dataset.py [--root data/sim_state_act]  -> outputs/<dataset>_heatmap.png
+    python scripts/plot_dataset.py --root data/sim_pick_v3       # v3: the target cube of every pick
 """
 
 from __future__ import annotations
@@ -50,10 +51,13 @@ def main():
         d = [np.abs((m - (a + b) / 2) / ((b - a) / 2)).max() for a, b in cells]
         return int(np.argmin(d))
 
+    pick = len(first["observation.environment_state"].iloc[0]) == 8  # v3: one target cube per episode
+    yaw4 = lambda v: float(np.degrees(np.arctan2(v[0], v[1])) / 4)  # noqa: E731  (sin, cos of 4 yaw)
     saved = np.zeros(len(cells))
     yaw_true, yaw_det = [], []
     for t, e in zip(first["cube_true"], first["observation.environment_state"]):
-        for ct, cd in zip(decode_cubes(t), decode_cubes(e)):
+        pairs = [((t[0], t[1], yaw4(t[2:4])), (e[0], e[1], yaw4(e[2:4])))] if pick else zip(decode_cubes(t), decode_cubes(e))
+        for ct, cd in pairs:
             saved[nearest(ct)] += 1
             yaw_true.append(ct[2])
             yaw_det.append(cd[2])
@@ -63,7 +67,12 @@ def main():
     if log.exists():
         for line in log.read_text().splitlines():
             d = json.loads(line)
-            if not d["saved"]:
+            if pick:  # failed picks (the cube did not end in the red zone)
+                for sg in d.get("segments", []):
+                    if "ok" in sg and not sg["ok"]:
+                        n_fail += 1
+                        failed[nearest(sg["true"])] += 1
+            elif not d["saved"]:
                 n_fail += 1
                 for c in d["cubes"]:
                     failed[nearest(c)] += 1
@@ -74,8 +83,10 @@ def main():
     to_plot = lambda P: np.column_stack([-P[:, 1], P[:, 0]])  # (x fwd, y left) -> plot (left, up)
 
     fig, ax = plt.subplots(1, 3, figsize=(16, 5.4), gridspec_kw={"width_ratios": [1, 1, 0.8]})
-    panels = [(saved, "Blues", f"cubes in saved episodes ({int(saved.sum())} cubes, {len(first)} episodes)"),
-              (failed, "Oranges", f"cubes in failed attempts ({n_fail} episodes, not saved)")]
+    panels = [(saved, "Blues", f"target cubes of saved episodes ({len(first)} episodes, one pick each)" if pick
+               else f"cubes in saved episodes ({int(saved.sum())} cubes, {len(first)} episodes)"),
+              (failed, "Oranges", f"failed picks ({n_fail}, not saved)" if pick
+               else f"cubes in failed attempts ({n_fail} episodes, not saved)")]
     for a, (val, cmap, title) in zip(ax[:2], panels):
         cm = plt.get_cmap(cmap)
         vmax = max(val.max(), 1)

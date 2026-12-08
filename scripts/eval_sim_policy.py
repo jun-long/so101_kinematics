@@ -38,13 +38,17 @@ def main():
     ap.add_argument("--video", action="store_true")
     ap.add_argument("--out", default=str(ROOT / "outputs" / "eval"))
     ap.add_argument("--device", default=None)
+    ap.add_argument("--n-action-steps", type=int, default=None,
+                    help="ACT: actions executed per predicted chunk (default: the trained value, 100)")
+    ap.add_argument("--temporal-ensemble", type=float, default=None,
+                    help="ACT: temporal ensembling coefficient (e.g. 0.01); predicts every step")
     args = ap.parse_args()
     evaluate(args.model, args.trials, args.cubes, args.seed, args.seconds, args.true_state, args.video,
-             args.out, args.device)
+             args.out, args.device, n_action_steps=args.n_action_steps, temporal_ensemble=args.temporal_ensemble)
 
 
 def evaluate(model, trials=20, cubes_n=0, seed=1000, seconds=40.0, true_state=False, video=False, out=None,
-             device=None, quiet=False) -> dict:
+             device=None, quiet=False, n_action_steps=None, temporal_ensemble=None) -> dict:
     """Run `trials` sim trials of the policy in `model`; returns the summary (also -> out/summary.json).
     The same seed gives the same cube layouts and cameras, so checkpoints are compared on equal terms."""
     import torch
@@ -55,6 +59,10 @@ def evaluate(model, trials=20, cubes_n=0, seed=1000, seconds=40.0, true_state=Fa
     pcfg = PreTrainedConfig.from_pretrained(model)
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     pcfg.device = device
+    if temporal_ensemble is not None:  # ACT: re-predict every step, average the overlapping chunks
+        pcfg.temporal_ensemble_coeff, pcfg.n_action_steps = temporal_ensemble, 1
+    elif n_action_steps is not None:  # ACT: re-plan from the current state more often
+        pcfg.n_action_steps = n_action_steps
     policy = get_policy_class(pcfg.type).from_pretrained(model, config=pcfg).to(device).eval()
     pre, post = make_pre_post_processors(pcfg, pretrained_path=model,
                                          preprocessor_overrides={"device_processor": {"device": device}})

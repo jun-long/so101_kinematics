@@ -3,7 +3,8 @@
 Two validation measures per checkpoint:
   1. eval_loss   : L1 action error on the held-out episodes (lerobot-train --dataset.eval_split, the
                    last 10% of the dataset episodes), read from the training log
-  2. sim success : the policy drives the MuJoCo arm on a FIXED validation set of layouts (--trials,
+  2. sim success : the policy drives the MuJoCo arm (v3 one-pick models: with the outer program of
+                   eval_pick_policy.py, detected from the 8-value environment_state) on a FIXED validation set of layouts (--trials,
                    --seed: random cube positions/yaw and random cameras, NOT the training grid);
                    identical layouts for every checkpoint
 Best = most cubes placed in the sim (ties: more successful trials, then lower eval_loss).
@@ -25,9 +26,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-spec = importlib.util.spec_from_file_location("eval_sim_policy", ROOT / "scripts" / "eval_sim_policy.py")
-_ev = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(_ev)
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def is_pick_model(model: Path) -> bool:
+    """v3 (one pick per segment, state_act/pick.py): 8-value environment_state."""
+    feats = json.loads((model / "config.json").read_text())["input_features"]
+    return feats["observation.environment_state"]["shape"][0] == 8
 
 
 def eval_losses(log: Path) -> dict[int, float]:
@@ -43,7 +54,7 @@ def main():
     ap.add_argument("--log", default=None, help="stdout log of lerobot-train (for eval_loss)")
     ap.add_argument("--trials", type=int, default=30)
     ap.add_argument("--seed", type=int, default=2024, help="validation layouts (keep fixed to compare runs)")
-    ap.add_argument("--seconds", type=float, default=40.0)
+    ap.add_argument("--seconds", type=float, default=40.0, help="v2 models: max time per trial")
     args = ap.parse_args()
 
     run = Path(args.run)
@@ -59,9 +70,14 @@ def main():
             rows[step]["eval_loss"] = losses.get(step, rows[step].get("eval_loss"))
             continue
         t0 = time.time()
-        s = _ev.evaluate(c / "pretrained_model", args.trials, 0, args.seed, args.seconds, out=out / f"ckpt_{c.name}", quiet=True)
+        model = c / "pretrained_model"
+        if is_pick_model(model):  # v3: outer program + progress stop (eval_pick_policy.py)
+            s = _load("eval_pick_policy").evaluate(model, args.trials, 0, args.seed, out=out / f"ckpt_{c.name}", quiet=True)
+        else:
+            s = _load("eval_sim_policy").evaluate(model, args.trials, 0, args.seed, args.seconds, out=out / f"ckpt_{c.name}", quiet=True)
         rows[step] = {"step": step, "trials": args.trials, "seed": args.seed, "success": s["success"],
                       "cubes": s["cubes"], "cubes_placed": s["cubes_placed"], "eval_loss": losses.get(step),
+                      "extra_segments": s.get("extra_segments"), "timeouts": s.get("timeouts"),
                       "minutes": round((time.time() - t0) / 60, 1)}
         r = rows[step]
         print(f"step {step:6d}: trials {r['success']}/{r['trials']}  cubes {r['cubes_placed']}/{r['cubes']}  "

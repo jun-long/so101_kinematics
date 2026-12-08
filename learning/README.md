@@ -266,7 +266,7 @@ python scripts/run_real_policy.py $M --speed 1.0 --yes
 
 | 資料集 | 段數 | 說明 |
 |---|---|---|
-| `data/sim_pick_v4` | 產生中 | **v4**：同 v3 的格式，設定換成新夾爪（`grasp_offset_tip_mm [-20,-1.4]`、`gripper_open 95`、夾爪校正）、放開慢（`release_s 1.5`、`release_open 40`、`release_z 7`）、紅框數方塊選格位（`slot_mode count`）。設定在 `data/sim_pick_v4_project.json` |
+| `data/sim_pick_v4` | 10,243（3,888,674 幀，約 36 小時；235 次沒夾到不存） | **v4**：同 v3 的格式，設定換成新夾爪（`grasp_offset_tip_mm [-20,-1.4]`、`gripper_open 95`、夾爪校正）、放開慢（`release_s 1.5`、`release_open 40`、`release_z 7`）、紅框數方塊選格位（`slot_mode count`）。設定在 `data/sim_pick_v4_project.json` |
 | `data/sim_pick_v3` | 10,221（3,603,686 幀，約 33 小時） | **v3**：一段 = 一次夾取（設定 `data/sim_pick_v3_project.json` = 舊夾爪），輸入 = 目標方塊 + IK 手腕角度 + 格子，輸出含進度 |
 | `data/sim_state_act_v2` | 3,344 | v2：一段 = 整個配置（1–2 顆），輸入 = 第一幀兩顆方塊座標 |
 | `data/sim_state_act` | 367 | v1：格點 × 固定 4 個 yaw |

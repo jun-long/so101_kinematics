@@ -149,10 +149,10 @@ def pick_camera(cfg, rng, tilt_max=30.0):
 class RecEpisode(Episode):
     """mj_run's Episode, recording (state before the tick, commanded joints) at every tick."""
 
-    def __init__(self, cfg, cubes, cam):
+    def __init__(self, cfg, cubes, cam, viewer=False):
         self.states, self.actions = [], []
         self.recording = False
-        super().__init__(cfg, cubes, cam)
+        super().__init__(cfg, cubes, cam, viewer=viewer)
 
     def cmd(self, q: dict):
         self.command(mj_sim.to_qpos(q, self.kg, self.po), q)

@@ -11,6 +11,9 @@ eval_sim_policy.py for the same --seed). Then, until every cube is in the red zo
 
     python scripts/eval_pick_policy.py outputs/train/act_pick/checkpoints/last/pretrained_model --trials 20
     python scripts/eval_pick_policy.py <model> --trials 3 --video     # mp4 per trial -> outputs/eval_pick/
+    python scripts/eval_pick_policy.py <model> --trials 10 --view     # live MuJoCo window, real time
+    python scripts/eval_pick_policy.py <model> --start 7 --trials 8 --view   # only trial 7 (same layout as in the 40)
+    python scripts/eval_pick_policy.py <model> --layouts data/hard_layouts_v3.json --trials 0   # fixed layouts
 """
 
 from __future__ import annotations
@@ -25,6 +28,10 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+if "--view" in sys.argv:  # the live viewer needs GLFW (a display), set before mujoco is imported
+    import os
+
+    os.environ["MUJOCO_GL"] = "glfw"
 
 from state_act.common import JOINTS  # noqa: E402
 from state_act.pick import DONE_PROGRESS, plan_target, target_env, nearest_true, cube_ok  # noqa: E402
@@ -71,7 +78,9 @@ def run_segment(ep, policy, pre, post, env, rest, fps, max_s):
 
 
 def evaluate(model, trials=20, cubes_n=0, seed=1000, segment_seconds=20.0, max_segments=4, video=False, out=None,
-             device=None, quiet=False, n_action_steps=None) -> dict:
+             device=None, quiet=False, n_action_steps=None, view=False, start=0, layouts=None) -> dict:
+    """layouts: optional list of {"cubes": [[x, y, yaw], ...], "seed": camera seed, "id": ...} (e.g.
+    make_hard_set.py) used instead of the random layouts of `seed`; trials = how many of them."""
     import torch
     from pickcube.config import load_config
 
@@ -82,11 +91,24 @@ def evaluate(model, trials=20, cubes_n=0, seed=1000, segment_seconds=20.0, max_s
     out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
     results = []
+    if layouts is not None:
+        trials = min(trials, len(layouts)) if trials else len(layouts)
     for t in range(trials):
-        n = cubes_n or int(rng.integers(1, 3))  # same draws as eval_sim_policy.py -> same layouts per seed
-        cubes = [(x, y, float(rng.uniform(-45, 45))) for x, y in sample_region(cfg, rng, n, min_gap=60.0)]
-        cam = pick_camera(cfg, rng)
-        ep = RecEpisode(cfg, cubes, cam)
+        if layouts is not None:  # a given layout: its cubes, and the camera of its generation job seed
+            n = len(layouts[t]["cubes"])
+            cubes = [tuple(map(float, c)) for c in layouts[t]["cubes"]]
+            cam = pick_camera(cfg, np.random.default_rng(layouts[t]["seed"]))
+        else:
+            n = cubes_n or int(rng.integers(1, 3))  # same draws as eval_sim_policy.py -> same layouts per seed
+            cubes = [(x, y, float(rng.uniform(-45, 45))) for x, y in sample_region(cfg, rng, n, min_gap=60.0)]
+            cam = pick_camera(cfg, rng)
+        if t < start:  # the layouts are drawn in order: skip to trial `start`, same layouts as without it
+            continue
+        if view:
+            import mujoco.viewer  # noqa: F401
+        ep = RecEpisode(cfg, cubes, cam, viewer=view)
+        if view and not quiet:
+            print(f"trial {t}: {len(cubes)} cube(s) at " + ", ".join(f"({c[0]:.0f}, {c[1]:.0f}, yaw {c[2]:.0f})" for c in cubes), flush=True)
         if video:
             import cv2
             import mujoco
@@ -118,11 +140,15 @@ def evaluate(model, trials=20, cubes_n=0, seed=1000, segment_seconds=20.0, max_s
             segs.append({"target": [round(float(v), 1) for v in (*c.xyz[:2], c.yaw_deg)], "detect_err_mm": round(err, 1),
                          "end": how, "seconds": round(nf / fps, 1), "max_progress": round(maxp, 2),
                          "placed": cube_ok(ep, cfg, k)})
+            if view and not quiet:
+                sg = segs[-1]
+                print(f"   segment {len(segs)}: target {sg['target']} (detect err {sg['detect_err_mm']} mm) -> {how} "
+                      f"after {sg['seconds']} s, max progress {sg['max_progress']}, placed {sg['placed']}", flush=True)
         ep.hold(0.5)
         final = [(p[:2].round(1).tolist(), bool(_in_zone(cfg, p)), bool(p[2] < cfg["cube"]["size_mm"] / 2 + 5))
                  for p, _, _ in ep.cube_poses()]
         ok = all(z and tb for _, z, tb in final)
-        r = {"trial": t, "success": ok, "cubes_true": [list(map(float, c)) for c in cubes], "final": final,
+        r = {"trial": t, "layout_id": layouts[t].get("id") if layouts is not None else None, "success": ok, "cubes_true": [list(map(float, c)) for c in cubes], "final": final,
              "segments": segs, "end": end, "n_segments": len([s for s in segs if "end" in s]),
              "timeouts": len([s for s in segs if s.get("end") == "timeout"]), "wall_s": round(time.time() - t0, 1)}
         results.append(r)
@@ -162,11 +188,16 @@ def main():
     ap.add_argument("--max-segments", type=int, default=4, help="max pick attempts per trial")
     ap.add_argument("--n-action-steps", type=int, default=None, help="ACT: actions executed per predicted chunk")
     ap.add_argument("--video", action="store_true")
+    ap.add_argument("--view", action="store_true", help="live MuJoCo viewer window (real time, needs a display)")
+    ap.add_argument("--layouts", default=None, help="json with fixed layouts (scripts/make_hard_set.py) instead of --seed; "
+                    "--trials 0 = all of them")
+    ap.add_argument("--start", type=int, default=0, help="first trial to run (earlier layouts are skipped, not changed)")
     ap.add_argument("--out", default=str(ROOT / "outputs" / "eval_pick"))
     ap.add_argument("--device", default=None)
     a = ap.parse_args()
+    lay = json.loads(Path(a.layouts).read_text())["layouts"] if a.layouts else None
     evaluate(a.model, a.trials, a.cubes, a.seed, a.segment_seconds, a.max_segments, a.video, a.out, a.device,
-             n_action_steps=a.n_action_steps)
+             n_action_steps=a.n_action_steps, view=a.view, start=a.start, layouts=lay)
 
 
 if __name__ == "__main__":

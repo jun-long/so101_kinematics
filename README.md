@@ -126,15 +126,63 @@ python scripts/validate_checkpoints.py outputs/train/act_pick --log outputs/trai
 - 輸出 `outputs/train/<NAME>/validation/summary.json`、`validation.png`。v3 另外記錄多做的段數（`extra_segments`）和逾時數。
 - v3 模型會自動用 `eval_pick_policy.py`（看 `environment_state` 是 8 維），v2 模型用 `eval_sim_policy.py`。
 
-單一模型、存影片：
+單一模型（`--seed 2024` 的前 40 組 = 上面 validate 用的同一組配置）：
 
 ```bash
-python scripts/eval_pick_policy.py outputs/train/act_pick/checkpoints/090000/pretrained_model --trials 20
-python scripts/eval_pick_policy.py <model> --trials 4 --seed 2024 --video --out outputs/eval_pick/demo
+M=outputs/train/act_pick/checkpoints/050000/pretrained_model
+python scripts/eval_pick_policy.py $M --trials 40 --seed 2024                                # 只看結果
+python scripts/eval_pick_policy.py $M --trials 10 --seed 2024 --video --out outputs/eval_pick/demo   # 存影片 trial_XXX.mp4
+python scripts/eval_pick_policy.py $M --trials 10 --seed 2024 --view                         # 即時 MuJoCo 視窗
+python scripts/eval_pick_policy.py $M --start 7 --trials 8 --seed 2024 --view                # 只跑第 7 組
 ```
 
-用 IK 規劃器本身當「策略」跑同一個流程（同樣的進度判斷結束）：測試的 8 組全部成功、每段都正常結束、沒有多夾，
-這就是 ACT 能達到的上限。
+| 參數 | 說明 |
+|---|---|
+| `--trials` / `--seed` | 跑幾組、哪一組隨機配置（同一個 seed = 同樣的配置和相機） |
+| `--start N` | 從第 N 組開始（前面的配置只跳過，不會改變後面的配置） |
+| `--video` | 每組存一支影片（左：側面，右：機器人相機），mp4v 格式，VLC 可以播 |
+| `--view` | 即時 MuJoCo 視窗（真實速度，需要螢幕），終端機同時印出每一段的目標、偵測誤差、怎麼結束、有沒有放好 |
+| `--layouts <json>` | 用固定的配置檔代替隨機配置（例如下面的困難測試集），`--trials 0` = 全部 |
+| `--segment-seconds` | 一段的逾時（預設 20 秒） |
+| `--max-segments` | 一個配置最多做幾段（預設 4，含重夾） |
+
+輸出的 `summary.json` 每組都有：方塊真實位置、最後位置、每一段的偵測目標、偵測誤差、結束方式（`done` / `timeout`）、
+進度最大值、有沒有放好。
+
+用 IK 規劃器本身當「策略」跑同一個流程（同樣的進度判斷結束）：測試的 8 組全部成功、每段都正常結束、沒有多夾。
+
+### 困難測試集（老師失敗過的配置）
+
+產生資料時，IK 規劃器有 175 次夾取沒把方塊放進紅框，來自 121 個配置（213 顆方塊）。`make_hard_set.py` 把這 121 個配置
+原樣保留（同樣的方塊、角度、相機），存成 `data/hard_layouts_v3.json`，用來測模型在困難情況的表現：
+
+```bash
+python scripts/make_hard_set.py                     # 從 data/sim_pick_v3_gen_log.jsonl 重建（已經在 repo 裡）
+python scripts/eval_pick_policy.py $M --layouts data/hard_layouts_v3.json --trials 0 --out outputs/eval_pick/hard
+```
+
+老師在這 121 個配置的成績（含重夾，最多 4 次）：全部放好 58/121、方塊 139/213。這些失敗大多是偵測誤差大（中位數 11 mm）。
+
+### 分佈圖
+
+```bash
+python scripts/plot_splits.py     # 訓練 / 驗證集（最後 10%）/ 40 個模擬驗證配置 → outputs/sim_pick_v3_splits.png
+```
+
+### 目前的結果（v3，RTX 5070 Ti 訓練：batch 128、lr 1e-4）
+
+| 模型 | 標準 40 組：整段成功 | 標準 40 組：放進紅框 | 困難 121 組：整段成功 | 困難 121 組：放進紅框 |
+|---|---|---|---|---|
+| v2n 90k（舊版最好） | 23 / 40 | 32 / 54 | — | — |
+| 老師（IK 規劃器） | — | — | 58 / 121 | 139 / 213 |
+| **v3 050000** | **40 / 40** | **54 / 54** | **76 / 121** | **156 / 213** |
+| v3 085000 | 39 / 40 | 53 / 54 | 60 / 121 | 141 / 213 |
+
+- 一般情況兩個都接近老師的水準；困難情況 050000 明顯比較穩，所以目前用 **050000**。
+- 85k 的 eval_loss 不一定比較差，但困難情況表現變差：選模型要看模擬成功率，不要只看 eval_loss。
+- 標準 40 組裡唯一失敗的（85k 第 7 組）：方塊在手臂正前方 (121, 23)，夾空後被推進盲區，之後偵測不到。
+- 困難測試集上 ACT 放好的比老師多（只有 ACT 成功 30 個配置，只有老師成功 12 個）：ACT 的動作接近上萬段示範的平均，
+  偵測有中等誤差時反而比較容易夾到。這是推測，還沒驗證；而且這個測試集是挑「老師失敗過」的，老師的成績本來就偏低。
 
 ## 3. 重新產生資料
 
@@ -162,7 +210,9 @@ python scripts/plot_dataset.py --root data/sim_pick_v3                # 方塊�
 | `state_act/common.py` | 共用設定、v2 的 environment_state 編碼 |
 | `scripts/gen_pick_dataset.py` | 產生 v3 資料集 |
 | `scripts/train_pick.sh` | 訓練 v3 |
-| `scripts/eval_pick_policy.py` | v3 模擬評估（完整流程 + 進度判斷結束） |
+| `scripts/eval_pick_policy.py` | v3 模擬評估（完整流程 + 進度判斷結束），可存影片、即時視窗、固定配置 |
+| `scripts/make_hard_set.py` | 從產生紀錄挑出老師失敗過的配置 → `data/hard_layouts_v3.json`（困難測試集） |
+| `scripts/plot_splits.py` | 訓練 / 驗證集 / 模擬驗證配置的分佈圖 |
 | `scripts/validate_checkpoints.py` | 每個 checkpoint 模擬驗證，選最好的 |
 | `scripts/plot_dataset.py` | 資料集方塊分佈圖 |
 | `scripts/gen_sim_dataset.py`, `eval_sim_policy.py`, `viz_episodes.py` | v1 / v2（整段只給第一幀座標） |
@@ -180,7 +230,8 @@ v2 的結果（同一組 40 個配置）：最好的 checkpoint 放進 32/54 顆
 
 ## 注意
 
-- 準確度的上限是座標偵測和 IK 規劃器：ACT 學的是模仿規劃器，不會比規劃器更準。
-- 手臂正前方（x < 90 mm）停靠時夾爪會擋住相機，偵測的 yaw 比較不準。
+- 準確度主要受限於座標偵測：偵測誤差 10 mm 以上時，ACT 和老師都常常失敗（ACT 只能照偵測到的座標去做）。
+- 手臂正前方（x ≈ 100–130 mm、y 在 ±60 mm 內）停靠時夾爪會擋住相機：產生資料時這裡約 44% 的方塊一直沒被偵測到，
+  資料也比較少。要改善得改拍照姿勢或偵測，改完要重新產生資料。
 - 模擬參數用 so101_kinematics 的 `config/project.json`；實機部署前要用實機的 offset。
 - 實機部署的程式（把 run_real 的 IK 執行換成 ACT）還沒寫，流程跟 `eval_pick_policy.py` 一樣。

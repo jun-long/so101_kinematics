@@ -43,7 +43,7 @@ ROOT = Path(__file__).resolve().parents[1]  # learning/
 sys.path.insert(0, str(ROOT))
 
 from state_act.common import JOINTS, kin_root  # noqa: E402
-from state_act.pick import DONE_PROGRESS, PHASE_END, target_env  # noqa: E402  (puts the repo root on sys.path)
+from state_act.target import DONE_PROGRESS, PHASE_END, target_env  # noqa: E402  (no MuJoCo; puts the repo root on sys.path)
 
 import cv2  # noqa: E402
 from pickcube.config import load_config  # noqa: E402

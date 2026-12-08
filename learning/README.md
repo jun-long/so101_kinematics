@@ -205,6 +205,9 @@ python scripts/plot_dataset.py --root data/sim_pick_v3                # 方塊�
 
 ## 4. 實機測試（`scripts/run_real_policy.py`）
 
+需要的環境（**不需要 MuJoCo**）：lerobot（含 feetech 馬達驅動：`pip install -e "~/lerobot[feetech]"`）、PyTorch、
+opencv-python、scipy、matplotlib；手臂校正檔（`~/.cache/...` 或 `config/calibration/`）。
+
 外層程式跟 `eval_pick_policy.py` 一樣，相機 / 手臂 / 安全設定直接用上層的 `scripts/run_real.py`；
 預設值（port、相機、速度、要不要確認）都來自 `config/project.json` 的 `real_run`。在 `learning/` 裡執行：
 

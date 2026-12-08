@@ -228,6 +228,8 @@ python scripts/run_real_policy.py $M --speed 1.0 --yes
   離開後進度從 0 開始往上，到 0.9 以上且回到休息姿勢 0.5 秒 = 這段做完。
 - 安全：每個指令都夾在校正檔的關節範圍內，再加 lerobot 的 `--max-rel-deg`（預設 10°）；進度過 0.40（夾完抬起）時讀夾爪，
   < `gripper_holding_min` 代表沒夾到 → 停止這段、回休息；Ctrl+C 停住，按 Enter 慢慢回休息；結束時關扭力（`--keep-torque` 保持）。
+- 紅框：第一次在照片裡偵測到紅框，就把它的位置存到 `outputs/real_policy/red_zone.json`，之後（這次和以後每次執行）都用這個位置；
+  還沒偵測到之前用設定的位置（`place.center_marker_mm`）。紅框紙移動過就加 `--reset-red-zone` 重新偵測。
 - `--speed 0.5` = 每一幀的間隔變兩倍（模型照樣一幀一幀輸出，只是送得比較慢）；`--segment-seconds` 是全速的秒數。
 - 輸出 `outputs/real_policy/<時間>/`：每段的照片、疊圖（綠線 = IK 規劃器會怎麼夾，用來對照模型）、
   `seg<N>_traj.json`（每一幀的角度 / 指令 / 進度）、`log.json`、`run.mp4`。

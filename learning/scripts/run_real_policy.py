@@ -171,6 +171,8 @@ def main():
     ap.add_argument("--min-grip", type=float, default=None, help="gripper reading after the grasp below this = nothing held")
     ap.add_argument("--keep-torque", action="store_true", help="keep the motors powered when exiting")
     ap.add_argument("--no-video", action="store_true")
+    ap.add_argument("--reset-red-zone", action="store_true",
+                    help="forget the saved red zone (outputs/real_policy/red_zone.json) and detect it again")
     ap.add_argument("--out", default=str(ROOT / "outputs" / "real_policy"))
     args = ap.parse_args()
     if args.image:
@@ -205,7 +207,17 @@ def main():
     print(f"robot: {'CONNECTED' if live else 'not connected (dry run)'}   camera: {args.image or args.camera}   "
           f"speed x{args.speed}   outputs -> {out}")
 
+    # red zone: the first one detected in a photo is kept (this run and later runs: red_zone.json);
+    # until one has been seen, the config position (place.center_marker_mm) is used
+    zone_file = Path(args.out) / "red_zone.json"
     zone_xy, unreachable = None, []
+    if args.reset_red_zone and zone_file.exists():
+        zone_file.unlink()
+        print("saved red zone forgotten")
+    if zone_file.exists():
+        zone_xy = np.array(json.loads(zone_file.read_text())["place_xy"], float)
+        print(f"red zone: saved one ({zone_xy[0]:.1f}, {zone_xy[1]:.1f}) mm from {zone_file} (--reset-red-zone to detect again)")
+    log["red_zone_saved"] = None if zone_xy is None else zone_xy.round(1).tolist()
     try:
         if live:
             if ask("Arm will move to the rest pose. Enter = go, q = quit: ", args) == "q":
@@ -220,19 +232,27 @@ def main():
                 print("perception:", per.error)
                 log["segments"].append({"error": per.error})
                 break
+            if zone_xy is None and per.red_zone is not None:  # first detection: keep it
+                zone_xy = np.asarray(per.place_xy, float)
+                zone_file.write_text(json.dumps({"place_xy": zone_xy.round(2).tolist(), "run": out.name}))
+                zone_how = f"detected now ({zone_xy[0]:.1f}, {zone_xy[1]:.1f}) mm, saved -> {zone_file.name}"
+            elif zone_xy is not None:
+                zone_how = f"saved ({zone_xy[0]:.1f}, {zone_xy[1]:.1f}) mm"
+            else:
+                zone_how = "NOT seen yet (config position)"
             print(f"\n[{k + 1}] calibration {per.calib.method}, reprojection {per.calib.reproj_px:.2f}px, "
-                  f"red zone {'seen' if per.red_zone is not None else 'NOT seen (config position)'}, {len(per.cubes)} cube(s)")
-            zone_xy = per.place_xy if zone_xy is None else zone_xy
-            todo = [c for c in per.cubes if not in_place_zone(cfg, zone_xy, c.xyz, 15.0)
+                  f"red zone {zone_how}, {len(per.cubes)} cube(s)")
+            place_xy = zone_xy if zone_xy is not None else per.place_xy
+            todo = [c for c in per.cubes if not in_place_zone(cfg, place_xy, c.xyz, 15.0)
                     and not any(np.hypot(*(c.xyz[:2] - u)) < skip_r for u in unreachable)]
             overlay = draw_overlay(img, per.calib, per.markers, per.cubes, per.red_zone, cfg)
             if not todo:
                 cv2.imwrite(str(out / f"seg{k + 1}_overlay.png"), overlay)
                 print("no cube left to pick")
                 break
-            dark = slot_dark_fraction(img, per.calib, cfg, place_slots(cfg, zone_xy))
+            dark = slot_dark_fraction(img, per.calib, cfg, place_slots(cfg, place_xy))
             taken = [f > cfg["place"].get("slot_max_dark", 0.06) for f in dark]
-            slot, free = choose_place_slot(cfg, zone_xy, taken=taken)
+            slot, free = choose_place_slot(cfg, place_xy, taken=taken)
             if not free:
                 cv2.imwrite(str(out / f"seg{k + 1}_overlay.png"), overlay)
                 print(f"red zone full (slots taken: {taken}): stop")

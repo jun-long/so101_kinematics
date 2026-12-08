@@ -1,4 +1,4 @@
-# so101_state_act
+# learning/：不用影像的 ACT（原 so101_state_act repo，已併入 so101_kinematics）
 
 用 MuJoCo 模擬大量產生「不含影像」的示範資料，訓練 SO-101 夾方塊放紅框的 ACT 策略。
 
@@ -7,7 +7,7 @@
 - **ACT 的輸入**：6 個馬達角度 + 這一段要夾的那一顆方塊的資訊（8 個數字，見下面）。**沒有任何影像進 ACT。**
 - **ACT 的輸出**：6 個馬達的目標角度 + **進度**（0 → 1），30 fps。
 - **外面的程式（前處理 / 排程）**負責：拍照偵測方塊、選要夾哪一顆、選放到紅框哪一格、用 IK 算出手腕角度、判斷這一段做完了沒、再換下一顆。
-- **示範來源**：so101_kinematics 的 IK 規劃器（跟實機 `run_real.py` / `record_auto.py` 同一套）在模擬裡執行。
+- **示範來源**：這個 repo 上層（`pickcube/`）的 IK 規劃器（跟實機 `run_real.py` / `record_auto.py` 同一套）在模擬裡執行。
 
 ## 流程（部署 / 模擬評估都一樣）
 
@@ -71,7 +71,7 @@ LeRobot v3 資料集，**一段 = 一次夾取 + 放置**，30 fps，沒有影�
 
 ## 1. 在 5070 Ti（或其他電腦）訓練
 
-**只訓練不需要 so101_kinematics，也不需要 MuJoCo**，有 lerobot 就可以。資料集已經在這個 repo 裡（`data/`）。
+**只訓練不需要 MuJoCo**，有 lerobot 就可以。資料集已經在 repo 裡（`learning/data/`）。所有指令都在 `learning/` 資料夾裡執行。
 
 ### 安裝（RTX 50 系列要注意 PyTorch 版本）
 
@@ -79,7 +79,7 @@ RTX 5070 Ti 是 Blackwell（sm_120），**PyTorch 要用 CUDA 12.8 以上的版�
 `no kernel image is available for execution on the device`。
 
 ```bash
-git clone https://github.com/jun-long/so101_state_act.git ~/so101_state_act
+git clone https://github.com/jun-long/so101_kinematics.git ~/so101_kinematics
 conda create -n lerobot python=3.12 -y
 conda activate lerobot
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
@@ -94,7 +94,7 @@ python -c "import torch; print(torch.__version__, torch.cuda.get_device_name(0),
 ### 訓練
 
 ```bash
-cd ~/so101_state_act
+cd ~/so101_kinematics/learning
 bash scripts/train_pick.sh                                       # 100k 步、batch 64、lr 1e-5 → outputs/train/act_pick
 STEPS=100000 BATCH=128 LR=1e-4 NAME=act_pick_lr1e-4 bash scripts/train_pick.sh   # 對照組
 ```
@@ -112,10 +112,12 @@ STEPS=100000 BATCH=128 LR=1e-4 NAME=act_pick_lr1e-4 bash scripts/train_pick.sh  
   `environment_state` 會以原始 mm 數值（到 350）直接進模型，學不起來（v2 沒加的時候模擬成功率 22%，加了 59%）。
 - 這台電腦（GTX 1080 Ti）batch 64 約 6 步/秒，100k 步約 4.8 小時。
 
+> 手臂校正檔：`config/project.json` 的 `robot.calibration_file`（`~/.cache/huggingface/lerobot/calibration/robots/so_follower/my_awesome_follower_arm.json`）這台電腦有就用它；沒有就改用 `config/calibration/my_awesome_follower_arm.json`（產生資料、IK 關節範圍用）。**這個副本不在 git 裡**，在沒校正過手臂的電腦上要自己從有校正的電腦複製過去。
+
 ## 2. 在模擬裡驗證（選最好的 checkpoint）
 
-需要 so101_kinematics（`~/so101_kinematics`、`~/lerobot_new`，或設定 `SO101_KIN_ROOT`）和 MuJoCo。
-訓練完把 `outputs/train/<NAME>` 和 log 複製回有模擬的電腦：
+需要 MuJoCo；IK 規劃器 / 模擬場景直接用上層的 `pickcube/`（不用另外設定路徑）。
+模型不在 git 裡（`learning/outputs/` 被忽略），訓練完把 `outputs/train/<NAME>` 和 log 自己複製回有模擬的電腦的 `learning/outputs/`：
 
 ```bash
 python scripts/validate_checkpoints.py outputs/train/act_pick --log outputs/train_act_pick.log --trials 40

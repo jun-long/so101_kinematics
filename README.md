@@ -41,6 +41,12 @@ python scripts/read_joints.py --port /dev/ttyACM0  # 讀關節角度 (會關扭�
 座標系：base frame 原點 = shoulder_pan 轉軸正下方桌面，+x 往前，+y 往手臂左邊 (畫面右邊)，+z 往上，單位 mm。
 marker frame：原點 = ID3 黑框左上角，x 往畫面下方，y 往畫面右方。
 
+## learning/：不用影像的 ACT（模擬示範資料 → 訓練 → 模擬驗證）
+原本的 so101_state_act repo（保留 commit 歷史）。用 `pickcube/` 的 IK 規劃器在 MuJoCo 裡產生示範資料，訓練只吃關節角度 + 目標方塊資訊的 ACT。
+資料集在 `learning/data/`；模型、影片、log 在 `learning/outputs/`（不進 git，模型自己複製）。說明見 [learning/README.md](learning/README.md)。
+
+手臂校正檔：`robot.calibration_file`（`~/.cache/...`）存在就用它，沒有就用 `config/calibration/` 裡的副本（`robot.calibration_fallback`，不在 git 裡，要自己從有校正的電腦複製）。
+
 ## 不在 git 裡的資料夾
 - `data/real_frames/`：從錄製資料集抽出的照片與關節角度，用 `python scripts/extract_dataset_frames.py ~/.cache/huggingface/lerobot/group1/pick_place_P0_backup86 --episodes 0-85 --last` 重建
-- `outputs/`：所有腳本的輸出（模擬影片、疊圖、實機紀錄），執行時自動產生
+- `outputs/`、`learning/outputs/`：所有腳本的輸出（模擬影片、疊圖、實機紀錄），執行時自動產生

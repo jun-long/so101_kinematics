@@ -1,6 +1,10 @@
 # generated / large: re-create with the scripts (see README)
-data/
-outputs/
+/data/
+/outputs/
+# learning/: models, videos and logs stay local (models are copied by hand); the datasets in learning/data are tracked
+learning/outputs/
 __pycache__/
 *.pyc
 .claude/
+# arm calibration copy (fallback when ~/.cache has none): copied by hand, not in git
+config/calibration/

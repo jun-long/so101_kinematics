@@ -37,4 +37,10 @@ def load_config(path: str | Path | None = None) -> dict:
     r = cfg["robot"]
     if not Path(r["urdf"]).is_absolute():
         r["urdf"] = str(ROOT / r["urdf"])
+    # the lerobot calibration file (~/.cache/...) if this computer has it, else the copy in the repo
+    if not Path(r["calibration_file"]).expanduser().exists() and r.get("calibration_fallback"):
+        fb = Path(r["calibration_fallback"]).expanduser()
+        fb = fb if fb.is_absolute() else ROOT / fb
+        if fb.exists():
+            r["calibration_file"] = str(fb)
     return cfg

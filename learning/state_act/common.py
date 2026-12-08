@@ -28,8 +28,9 @@ FPS = 30
 
 
 def kin_root() -> Path:
-    """The so101_kinematics checkout: $SO101_KIN_ROOT, else ~/so101_kinematics, else ~/lerobot_new."""
-    cands = [os.environ.get("SO101_KIN_ROOT"), "~/so101_kinematics", "~/lerobot_new"]
+    """The so101_kinematics checkout: $SO101_KIN_ROOT, else the repo this folder is in (learning/ is part
+    of so101_kinematics), else ~/so101_kinematics, else ~/lerobot_new."""
+    cands = [os.environ.get("SO101_KIN_ROOT"), str(Path(__file__).resolve().parents[2]), "~/so101_kinematics", "~/lerobot_new"]
     for c in cands:
         if c and (Path(c).expanduser() / "pickcube" / "planner.py").exists():
             return Path(c).expanduser().resolve()

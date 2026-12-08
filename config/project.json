@@ -131,6 +131,8 @@
   },
   "robot": {
     "calibration_file": "~/.cache/huggingface/lerobot/calibration/robots/so_follower/my_awesome_follower_arm.json",
+    "calibration_fallback": "config/calibration/my_awesome_follower_arm.json",
+    "_calibration_note": "先用 calibration_file (lerobot 校正時存的，在 ~/.cache)；這台電腦沒有時改用 calibration_fallback (同一隻手臂的副本，用來產生模擬資料 / IK 關節範圍；不在 git 裡，自己複製過去)。重新校正手臂後，把新的檔案也複製到 config/calibration/",
     "limit_margin_deg": 3.0,
     "gripper_open": 100.0,
     "gripper_closed": 0.0,

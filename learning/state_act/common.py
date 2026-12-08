@@ -69,3 +69,32 @@ def dataset_features() -> dict:
         # so the policy never sees it)
         "cube_true": {"dtype": "float32", "shape": (len(ENV_NAMES),), "names": ENV_NAMES},
     }
+
+
+def dataset_settings(model_or_root) -> Path | None:
+    """The project.json a dataset was generated with (<root>_project.json, gen_pick_dataset.py), for a
+    dataset folder or for a model trained on it (its train_config.json dataset.root). None if unknown."""
+    import json
+
+    p = Path(model_or_root)
+    tc = p / "train_config.json"
+    if tc.exists():
+        root = Path(json.loads(tc.read_text())["dataset"]["root"])
+        p = root if root.is_absolute() else Path(__file__).resolve().parents[1] / root
+    snap = p.parent / f"{p.name}_project.json"
+    return snap if snap.exists() else None
+
+
+SETTINGS_KEYS = [("robot", "grasp_offset_tip_mm"), ("robot", "gripper_open"), ("place", "release_z_mm"),
+                 ("place", "release_open"), ("place", "release_s"), ("place", "slot_mode"),
+                 ("place", "first_slot_shift_mm"), ("place", "second_slot_shift_mm"), ("motion", "grasp_z_mm")]
+
+
+def settings_diff(cfg_a: dict, cfg_b: dict) -> list[str]:
+    """Differences in the settings that shape the demonstrations (what a policy learned)."""
+    out = []
+    for sec, k in SETTINGS_KEYS:
+        a, b = cfg_a.get(sec, {}).get(k), cfg_b.get(sec, {}).get(k)
+        if a != b:
+            out.append(f"{sec}.{k}: {a} vs {b}")
+    return out

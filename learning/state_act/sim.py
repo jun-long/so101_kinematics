@@ -16,8 +16,8 @@ use_kin()
 
 from pickcube import mj_sim  # noqa: E402
 from pickcube.config import marker_to_base  # noqa: E402
-from pickcube.pipeline import perceive, slot_dark_fraction  # noqa: E402
-from pickcube.planner import choose_place_slot, place_slots, place_target, plan_pick_place  # noqa: E402
+from pickcube.pipeline import choose_slot, perceive, slot_dark_fraction  # noqa: E402, F401  (re-exported by pick.py)
+from pickcube.planner import choose_place_slot, place_slots, place_target, plan_pick_place  # noqa: E402, F401
 from pickcube.sim_scene import random_camera, red_zone_from_cfg  # noqa: E402
 from pickcube.vision import marker_world_corners  # noqa: E402
 from scripts.mj_run import Episode  # noqa: E402
@@ -214,8 +214,7 @@ def scripted_episode(cfg, cubes, cam, method="selfcal", max_picks=3, settle_s=0.
                     and not any(np.hypot(*(c.xyz[:2] - b)) < 10 for b in unreachable)]
             if not todo:
                 break
-            dark = slot_dark_fraction(img, per.calib, cfg, place_slots(cfg, zone_xy))
-            slot, free = choose_place_slot(cfg, zone_xy, taken=[f > cfg["place"].get("slot_max_dark", 0.06) for f in dark])
+            slot, free, _ = choose_slot(img, per, cfg, zone_xy)
             if not free:
                 info["error"] = "red zone full"
                 break

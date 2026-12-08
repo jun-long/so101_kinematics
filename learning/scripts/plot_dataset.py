@@ -38,7 +38,9 @@ def main():
     from pickcube.config import load_config
     from pickcube.vision import marker_frame, marker_world_corners
 
-    cfg = load_config()
+    from state_act.common import dataset_settings
+
+    cfg = load_config(dataset_settings(args.root))
     cells = region_cells(cfg, args.grid_mm)
     root = Path(args.root)
     args.out = args.out or str(ROOT / "outputs" / f"{root.name}_heatmap.png")

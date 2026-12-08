@@ -102,7 +102,7 @@ python scripts/run_real.py --speed 1.0 --yes
 | `pickN_overlay.png` | 偵測結果加上規劃路徑（綠線 = 夾取瞬間的手臂姿勢，藍線 = 夾取點的移動路徑） |
 | `pickN_traj.json` | 送給手臂的每一格關節角度 |
 | `run.mp4` | 整段執行的相機錄影（30 fps，手臂動作過程也有），接相機時自動錄；`real_run.record_video: false` 或加 `--no-video` 關閉。用 `--image` 時不會錄 |
-| `log.json` | 每一次夾取的紀錄：方塊座標、格位、紅框各格的黑色比例 `slots_dark`、夾爪讀值 `gripper_after_close`、是否沒夾到或中途放棄 |
+| `log.json` | 每一次夾取的紀錄：方塊座標、格位、紅框裡看到的方塊 `cubes_in_zone`（`slot_mode: count`；`dark` 時是各格的黑色比例 `slots_dark`）、夾爪讀值 `gripper_after_close`、是否沒夾到或中途放棄 |
 
 ---
 
@@ -119,19 +119,21 @@ python scripts/run_real.py --speed 1.0 --yes
 | 偏差在**整個工作區都一樣**，而且是量測問題 | `markers.pan_axis_in_marker_mm` | 手臂轉軸在 marker 座標的位置（原點 = ID3 靠手臂那側的角，x = 遠離手臂，y = 手臂左邊） |
 | 放進紅框的方塊**總是偏向同一側** | `correction.place_xy_offset_mm` | 方塊總是落在格位**往左** 4 mm → 填 `[0, -4]` |
 | 放下的方塊位置偏 1 cm 左右，而且跟夾爪方向有關 | `robot.held_offset_tip_mm` | 目前 `[-13, -3]` 是模擬量的；錄製資料擬合的是 `[-22.1, -11.3]`（還沒採用） |
-| 夾取點在夾爪裡太深或太淺 | `robot.grasp_offset_tip_mm` | 方塊中心相對夾爪尖端的位置（從錄製資料擬合） |
+| 夾取點在夾爪裡太深或太淺 | `robot.grasp_offset_tip_mm` | 方塊中心相對夾爪尖端的位置。原本 `[-35, -4.4]`（錄製資料擬合），換新夾爪後實機調成 `[-20, -1.4]`。**換夾爪就要重新確認** |
 
 ### 高度、動作
 
 | 現象 | 改哪裡 |
 |---|---|
-| 夾的時候指尖碰到桌面／夾得太高 | `motion.grasp_z_mm`（目前 8） |
+| 夾的時候指尖碰到桌面／夾得太高 | `motion.grasp_z_mm`（目前 -2） |
 | 往下時撞到旁邊的方塊 | `motion.pre_grasp_z_mm`、`motion.hover_z_mm` |
-| 放開的高度 | `place.release_z_mm`（目前 45） |
+| 放開的高度 | `place.release_z_mm`（目前 7） |
+| 放開時方塊被往活動夾爪那邊**彈出去** | `place.release_s` 調大（放開花幾秒，目前 1.5；原本 0.6）、`place.release_open` 調小（放開時只開到多少，目前 40；要比夾住時的讀值 ~15 大） |
+| 夾太緊（放開時有反彈）／夾太鬆（搬運時滑掉） | `real_run.gripper_max_rel`（夾爪指令最多比實際位置多擠多少，目前 5；原本 10 = 跟其他關節一樣） |
 | 搬運時太低、勾到東西 | `motion.lift_z_mm` |
 | 整體太快或太慢 | `real_run.speed`（或指令加 `--speed`） |
 | 休息姿勢不對（拍照時手臂擋住畫面） | `robot.rest_q` |
-| 夾爪開合的範圍 | `robot.gripper_open`／`robot.gripper_closed` |
+| 夾爪開合的範圍 | `robot.gripper_open`（夾之前張開多少，目前 95）／`robot.gripper_closed` |
 | 明明夾到了卻判斷沒夾到（或相反） | `robot.gripper_holding_min`（空夾約 1.4，夾住約 15；看 `log.json` 的 `gripper_after_close`） |
 
 ### 偵測
@@ -144,10 +146,11 @@ python scripts/run_real.py --speed 1.0 --yes
 | 手臂的黑色馬達被當成方塊 | `vision.robot_mask_radius_mm`／`robot_mask_tip_radius_mm` 調大 |
 | 紅框偵測不到（log 顯示 `red zone NOT seen`） | 確認 `place.center_marker_mm`；或把 `vision.red_zone_max_dist_mm` 調大 |
 | 放下的方塊歪斜、角超出紅框 | `place.align_to_zone` 設 `true`（預設；放下前轉手腕讓方塊邊與紅框平行） |
-| 第一顆放太中間，第二顆沒抓（`red zone full`） | `place.first_slot_shift_mm` 調大（目前 5；第一格往紅框靠手臂的邊移） |
-| 第二顆放的位置要調 | `place.second_slot_shift_mm`（正 = 往紅框遠邊，負 = 往中間） |
-| 空的格位被當成「已有方塊」 | `place.slot_max_dark` 調大（目前 0.06；看 `log.json` 的 `slots_dark`） |
-| 已有方塊的格位被當成「空的」 | `place.slot_max_dark` 調小 |
+| 放哪一格怎麼決定 | `place.slot_mode`：`count`（目前）= 數紅框裡的方塊，0 顆放靠手臂那格，1 顆放離它遠的那格（太近就再往紅框邊推），2 顆 = 滿；`dark` = 舊方法（每格的黑色比例） |
+| 第一顆放的位置 | `place.first_slot_shift_mm`（目前 10；第一格往紅框靠手臂的邊移） |
+| 第二顆放的位置要調 | `place.second_slot_shift_mm`（正 = 往紅框遠邊，負 = 往中間；`count` 時第一顆放偏會自動再推開） |
+| 第二顆離第一顆太近／太遠 | `place.slot_min_gap_mm`（`count`：至少隔 方塊 + 0.6 × 這個值） |
+| （`dark` 時）空的格位被當成「已有方塊」／相反 | `place.slot_max_dark` 調大／調小（目前 0.06；看 `log.json` 的 `slots_dark`） |
 | 紅框只想放 1 顆，或想放更多顆 | `place.slot_min_gap_mm`、`place.slot_margin_mm`、`place.size_mm` |
 | `marker reprojection > 3 px` 的警告 | marker 的量測值（`markers.layout_mm`、`markers.size_mm`）可能有錯，或有 marker 被翹起來 |
 

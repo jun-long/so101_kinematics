@@ -31,8 +31,8 @@ sys.path.insert(0, str(ROOT))
 
 from pickcube import mj_sim  # noqa: E402
 from pickcube.config import load_config  # noqa: E402
-from pickcube.pipeline import perceive, slot_dark_fraction  # noqa: E402
-from pickcube.planner import choose_place_slot, place_slots, place_target, plan_pick_place  # noqa: E402
+from pickcube.pipeline import choose_slot, perceive  # noqa: E402
+from pickcube.planner import place_target, plan_pick_place  # noqa: E402
 from pickcube.sim_scene import basic_camera, random_camera, red_zone_from_cfg, sample_cubes  # noqa: E402
 from pickcube.vision import marker_world_corners, work_polygon_world  # noqa: E402
 from scripts.sim_run import draw_overlay  # noqa: E402
@@ -154,11 +154,9 @@ def run_episode(cfg, rng, args, idx, out: Path):
             if zone_xy is None:
                 zone_xy = per.place_xy
             # which red-zone slots already hold a cube: seen in the current camera image
-            dark = slot_dark_fraction(img, per.calib, cfg, place_slots(cfg, zone_xy))
-            taken = [f > cfg["place"].get("slot_max_dark", 0.06) for f in dark]
-            slot, free = choose_place_slot(cfg, zone_xy, taken=taken)
-            entry["place_slot"], entry["slots_taken"] = slot.round(1).tolist(), taken
-            entry["slots_dark"] = [round(f, 3) for f in dark]
+            slot, free, slot_info = choose_slot(img, per, cfg, zone_xy)
+            entry["place_slot"] = slot.round(1).tolist()
+            entry.update(slot_info)
             if not free:  # never stack: stop instead
                 entry["plan_error"] = "red zone full: no free slot"
                 log["picks"].append(entry)

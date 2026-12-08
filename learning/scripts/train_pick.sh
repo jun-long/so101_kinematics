@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Train ACT on the v3 one-pick dataset (data/sim_pick_v3). Needs only lerobot (no MuJoCo, no so101_kinematics).
+# Train ACT on a one-pick dataset (default data/sim_pick_v4; DATA=data/sim_pick_v3 for the old one). Needs only lerobot.
 #
 #   bash scripts/train_pick.sh                                  # 100k steps, batch 64, lr 1e-5 -> outputs/train/act_pick
 #   STEPS=100000 BATCH=128 LR=1e-4 NAME=act_pick_lr1e-4 bash scripts/train_pick.sh
@@ -15,7 +15,8 @@ BATCH=${BATCH:-64}
 LR=${LR:-1e-5}
 SAVE=${SAVE:-5000}
 NAME=${NAME:-act_pick}
-DATA=${DATA:-data/sim_pick_v3}
+DATA=${DATA:-data/sim_pick_v4}
+REPO=${REPO:-group1/$(basename "$DATA")}
 DEVICE=${DEVICE:-cuda}
 
 if [ -e "outputs/train/$NAME" ]; then
@@ -26,7 +27,7 @@ mkdir -p outputs
 
 # ENV must be normalized: ACT's default mapping leaves observation.environment_state (mm values) raw.
 lerobot-train \
-  --dataset.repo_id=group1/sim_pick_v3 --dataset.root="$DATA" \
+  --dataset.repo_id="$REPO" --dataset.root="$DATA" \
   --dataset.eval_split=0.1 --eval_steps="$SAVE" \
   --policy.type=act --policy.device="$DEVICE" --policy.push_to_hub=false \
   '--policy.normalization_mapping={"VISUAL": "MEAN_STD", "STATE": "MEAN_STD", "ENV": "MEAN_STD", "ACTION": "MEAN_STD"}' \

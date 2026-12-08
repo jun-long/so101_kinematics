@@ -190,13 +190,23 @@ python scripts/plot_splits.py     # 訓練 / 驗證集（最後 10%）/ 40 個�
 
 ```bash
 python scripts/gen_pick_dataset.py --dry-run                          # 只算配置數
-python scripts/gen_pick_dataset.py --rounds 16 --workers 10           # 約 7,300 個配置 → data/sim_pick_v3
+python scripts/gen_pick_dataset.py --rounds 16 --workers 10           # 約 7,300 個配置 → data/sim_pick_v4
 python scripts/gen_pick_dataset.py --rounds 16 --workers 10 --resume  # 中斷後接續
-python scripts/plot_dataset.py --root data/sim_pick_v3                # 方塊分佈圖 → outputs/sim_pick_v3_heatmap.png
+python scripts/plot_dataset.py --root data/sim_pick_v4                # 方塊分佈圖 → outputs/sim_pick_v4_heatmap.png
 ```
+
+**每份資料都附上產生它的設定**，資料和 `project.json` 一對一：
+- `data/<名稱>_project.json`：產生時的 `config/project.json`（或 `--config`）的副本，第一次執行時寫入，`--resume` 會沿用。
+- `data/<名稱>_calibration.json`：產生時的手臂校正檔（或 `--calibration`），**不在 git 裡**。
+- `eval_pick_policy.py`、`validate_checkpoints.py` 會從模型的 `train_config.json` 找到它的資料，自動用那份設定跑模擬；
+  `plot_dataset.py`、`plot_splits.py` 也是。要指定別的設定：`SO101_CONFIG=data/<名稱>_project.json python scripts/...`。
+- `run_real_policy.py` 用的是現在的 `config/project.json`（實機），如果跟模型資料的設定不同，開頭會列出差異。
 
 | 參數 | 預設 | 說明 |
 |---|---|---|
+| `--root` | `data/sim_pick_v4` | 輸出的資料夾（已存在就要 `--resume` 或換名字，不會覆蓋） |
+| `--config` | `config/project.json` | 用哪份設定產生 |
+| `--calibration` | 設定裡的 `robot.calibration_file` | 用哪個手臂校正檔（模擬的夾爪範圍、關節限制） |
 | `--rounds` | 16 | 跑幾輪（每輪 117 格 × 4 個 yaw 區間） |
 | `--seed` | 3 | 配置的亂數種子（v2 用 0，所以位置不會重複） |
 | `--p-two` | 0.5 | 加第 2 顆的機率 |
@@ -256,7 +266,8 @@ python scripts/run_real_policy.py $M --speed 1.0 --yes
 
 | 資料集 | 段數 | 說明 |
 |---|---|---|
-| `data/sim_pick_v3` | 10,221（3,603,686 幀，約 33 小時） | **v3**：一段 = 一次夾取，輸入 = 目標方塊 + IK 手腕角度 + 格子，輸出含進度 |
+| `data/sim_pick_v4` | 產生中 | **v4**：同 v3 的格式，設定換成新夾爪（`grasp_offset_tip_mm [-20,-1.4]`、`gripper_open 95`、夾爪校正）、放開慢（`release_s 1.5`、`release_open 40`、`release_z 7`）、紅框數方塊選格位（`slot_mode count`）。設定在 `data/sim_pick_v4_project.json` |
+| `data/sim_pick_v3` | 10,221（3,603,686 幀，約 33 小時） | **v3**：一段 = 一次夾取（設定 `data/sim_pick_v3_project.json` = 舊夾爪），輸入 = 目標方塊 + IK 手腕角度 + 格子，輸出含進度 |
 | `data/sim_state_act_v2` | 3,344 | v2：一段 = 整個配置（1–2 顆），輸入 = 第一幀兩顆方塊座標 |
 | `data/sim_state_act` | 367 | v1：格點 × 固定 4 個 yaw |
 

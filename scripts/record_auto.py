@@ -34,9 +34,9 @@ sys.path.insert(0, str(ROOT))
 
 from pickcube.config import load_config  # noqa: E402
 from pickcube.kinematics import ARM, SO101  # noqa: E402
-from pickcube.pipeline import perceive, slot_dark_fraction  # noqa: E402
+from pickcube.pipeline import choose_slot, perceive  # noqa: E402
 from pickcube.planner import (  # noqa: E402
-    JOINTS, choose_place_slot, in_place_zone, place_slots, place_target, plan_pick_place,
+    JOINTS, in_place_zone, place_target, plan_pick_place,
 )
 
 
@@ -48,8 +48,11 @@ def make_robot(args, cfg):
     src = int(args.camera) if str(args.camera).isdigit() else args.camera
     w, h = cfg["image"]["width"], cfg["image"]["height"]
     cams = {args.camera_key: OpenCVCameraConfig(index_or_path=src, fps=cfg["motion"]["fps"], width=w, height=h)}
+    g_rel = cfg.get("real_run", {}).get("gripper_max_rel")  # gripper clip = how hard it squeezes a cube
+    max_rel = float(args.max_rel_deg) if g_rel is None else {
+        **{j: float(args.max_rel_deg) for j in JOINTS}, "gripper": float(g_rel)}
     robot = SO101Follower(SOFollowerRobotConfig(
-        port=args.port, id=args.id, use_degrees=True, cameras=cams, max_relative_target=args.max_rel_deg,
+        port=args.port, id=args.id, use_degrees=True, cameras=cams, max_relative_target=max_rel,
         disable_torque_on_disconnect=not args.keep_torque))
     robot.connect(calibrate=False)
     if not robot.is_calibrated:
@@ -163,9 +166,7 @@ def run_episode(rec: Recorder, cfg, kin, args, log) -> dict:
                 and not any(np.hypot(*(c.xyz[:2] - u)) < skip_r for u in unreachable)]
         if not todo:
             break
-        dark = slot_dark_fraction(img, per.calib, cfg, place_slots(cfg, zone_xy))
-        taken = [f > cfg["place"].get("slot_max_dark", 0.06) for f in dark]
-        slot, free = choose_place_slot(cfg, zone_xy, taken=taken)
+        slot, free, _ = choose_slot(img, per, cfg, zone_xy)
         if not free:
             log("  red zone full")
             break

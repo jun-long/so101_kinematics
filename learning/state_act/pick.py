@@ -20,7 +20,7 @@ import numpy as np
 from .common import JOINTS, TASK  # noqa: F401
 from .target import (ACTION_NAMES, DONE_PROGRESS, ENV_NAMES, PHASE_END, POST_HOLD_S, PRE_HOLD_S,  # noqa: F401
                      SEG_NAMES, TRUE_NAMES, encode_target, features, phase_progress, target_env)
-from .sim import (RecEpisode, choose_place_slot, mj_sim, perceive, place_slots, place_target,  # noqa: F401
+from .sim import (RecEpisode, choose_place_slot, choose_slot, mj_sim, perceive, place_slots, place_target,  # noqa: F401
                   plan_pick_place, slot_dark_fraction)
 
 def plan_target(ep, cfg, per, zone_xy, img, unreachable=()):
@@ -31,8 +31,7 @@ def plan_target(ep, cfg, per, zone_xy, img, unreachable=()):
             and not any(np.hypot(*(c.xyz[:2] - b)) < 10 for b in unreachable)]
     if not todo:
         return None, None, None, "done"
-    dark = slot_dark_fraction(img, per.calib, cfg, place_slots(cfg, zone_xy))
-    slot, free = choose_place_slot(cfg, zone_xy, taken=[f > cfg["place"].get("slot_max_dark", 0.06) for f in dark])
+    slot, free, _ = choose_slot(img, per, cfg, zone_xy)
     if not free:
         return None, None, None, "red zone full"
     c = min(todo, key=lambda c: np.hypot(*c.xyz[:2]))

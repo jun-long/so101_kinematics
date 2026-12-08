@@ -39,8 +39,8 @@ sys.path.insert(0, str(ROOT))
 
 from pickcube.config import load_config  # noqa: E402
 from pickcube.kinematics import ARM, SO101  # noqa: E402
-from pickcube.pipeline import perceive, slot_dark_fraction  # noqa: E402
-from pickcube.planner import JOINTS, choose_place_slot, in_place_zone, place_slots, place_target, plan_pick_place  # noqa: E402
+from pickcube.pipeline import choose_slot, perceive  # noqa: E402
+from pickcube.planner import JOINTS, in_place_zone, place_target, plan_pick_place  # noqa: E402
 from scripts.sim_run import draw_overlay  # noqa: E402
 
 
@@ -126,8 +126,12 @@ class Arm:
             return
         from lerobot.robots.so_follower import SO101Follower, SOFollowerRobotConfig
 
+        # per-motor clip: the gripper's (real_run.gripper_max_rel) also caps how hard it squeezes a held cube
+        g_rel = cfg.get("real_run", {}).get("gripper_max_rel")
+        max_rel = float(args.max_rel_deg) if g_rel is None else {
+            **{j: float(args.max_rel_deg) for j in JOINTS}, "gripper": float(g_rel)}
         self.robot = SO101Follower(SOFollowerRobotConfig(
-            port=args.port, id=args.id, use_degrees=True, max_relative_target=args.max_rel_deg,
+            port=args.port, id=args.id, use_degrees=True, max_relative_target=max_rel,
             disable_torque_on_disconnect=not args.keep_torque))
         self.robot.connect(calibrate=False)
         if not self.robot.is_calibrated:
@@ -282,18 +286,15 @@ def main():
                 cv2.imwrite(str(out / f"pick{k + 1}_overlay.png"), overlay)
                 print("no cube left to pick")
                 break
-            dark = slot_dark_fraction(img, per.calib, cfg, place_slots(cfg, zone_xy))
-            taken = [f > cfg["place"].get("slot_max_dark", 0.06) for f in dark]
-            slot, free = choose_place_slot(cfg, zone_xy, taken=taken)
+            slot, free, slot_info = choose_slot(img, per, cfg, zone_xy)
             if not free:
                 cv2.imwrite(str(out / f"pick{k + 1}_overlay.png"), overlay)
-                print(f"red zone full (slots taken: {taken}): stop")
+                print(f"red zone full ({slot_info}): stop")
                 break
             c = min(todo, key=lambda c: np.hypot(*c.xyz[:2]))
             frames, info = plan_pick_place(kin, c.xyz, c.yaw_deg, place_target(cfg, slot), cfg)
             entry = {"cube_xy": c.xyz[:2].round(1).tolist(), "cube_yaw": round(float(c.yaw_deg), 1),
-                     "slot": slot.round(1).tolist(), "slots_taken": taken,
-                     "slots_dark": [round(f, 3) for f in dark]}
+                     "slot": slot.round(1).tolist(), **slot_info}
             if frames is None:
                 print("  plan failed:", info)
                 entry["plan_error"] = info

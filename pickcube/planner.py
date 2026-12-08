@@ -96,6 +96,38 @@ def choose_place_slot(cfg, center_xy, occupied=(), taken=None) -> tuple[np.ndarr
     return max(slots, key=dmin), False
 
 
+def choose_slot_by_count(cfg, center_xy, cubes_xy) -> tuple[np.ndarray, bool]:
+    """place.slot_mode "count": (slot, free) from the cubes already inside the red zone.
+    0 cubes -> the slot nearest the robot; 1 cube -> the slot farther from it along the zone's long
+    side, pushed further out if it would be closer than size + 0.6 * slot_min_gap_mm (at most until
+    the cube's edge is on the red outline; beyond that: no room); as many cubes as slots -> full."""
+    from .vision import marker_frame
+
+    pc, s = cfg["place"], float(cfg["cube"]["size_mm"])
+    slots = place_slots(cfg, center_xy)
+    near = min(slots, key=lambda sl: float(np.hypot(*sl)))
+    cubes = [np.asarray(c, float)[:2] for c in cubes_xy]
+    if not cubes:
+        return near, True
+    if len(cubes) >= len(slots):
+        return near, False
+    up, _ = marker_frame(cfg)
+    c0 = np.asarray(center_xy, float)[:2]
+    u_cubes = [float((c - c0) @ up) for c in cubes]
+    clear = s + float(pc.get("slot_min_gap_mm", 15.0)) * 0.6
+    u_max = float(pc["size_mm"][0]) / 2 - s / 2  # cube edge on the outline
+    best = None
+    for sl in sorted(slots, key=lambda sl: -min(abs(float((sl - c0) @ up) - u) for u in u_cubes)):
+        u = float((sl - c0) @ up)
+        for uc in u_cubes:  # push away from a cube that is too close
+            if abs(u - uc) < clear:
+                u = uc + clear * (1.0 if u >= uc else -1.0)
+        if abs(u) <= u_max + 1e-6 and all(abs(u - uc) >= clear - 1e-6 for uc in u_cubes):
+            best = sl + (u - float((sl - c0) @ up)) * up
+            break
+    return (best, True) if best is not None else (near, False)
+
+
 def plan_pick_place(kin: SO101, cube_xyz, cube_yaw, place_xy, cfg, max_step_deg: float = 2.0):
     """Returns (frames, info) or (None, reason). frames: [{'shoulder_pan.pos': .., ..., '_phase', '_tip'}]."""
     m, r = cfg["motion"], cfg["robot"]
@@ -210,7 +242,9 @@ def plan_pick_place(kin: SO101, cube_xyz, cube_yaw, place_xy, cfg, max_step_deg:
     cart_move(P["lift"], p_pick, "lift")
     joint_move(place_q(), "to_place")
     cart_move(P["release"], p_place, "lower", held)
-    gripper(g_open, "release")
+    # place.release_open / release_s: open only part way and slowly, so the jaw does not flick the cube
+    # (defaults = the original: to gripper_open in 0.6 s)
+    gripper(float(cfg["place"].get("release_open", g_open)), "release", float(cfg["place"].get("release_s", 0.6)))
     cart_move(P["place_hover"], p_place, "retreat", held)
     gripper(g_closed, "close_empty", 0.4)
     joint_move({**rest, "gripper": g_closed}, "rest")

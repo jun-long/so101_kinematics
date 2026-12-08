@@ -23,8 +23,20 @@ def marker_to_base(cfg: dict, xy_m) -> np.ndarray:
     return R.T @ (np.asarray(xy_m, float) - np.asarray(m["pan_axis_in_marker_mm"], float))
 
 
+def config_path(path: str | Path | None = None) -> Path:
+    """path, else $SO101_CONFIG (e.g. a dataset's snapshot learning/data/<name>_project.json; relative
+    paths are relative to the repo), else config/project.json."""
+    import os
+
+    p = path or os.environ.get("SO101_CONFIG")
+    if not p:
+        return DEFAULT_CONFIG
+    p = Path(p).expanduser()
+    return p if p.is_absolute() or p.exists() else ROOT / p
+
+
 def load_config(path: str | Path | None = None) -> dict:
-    p = Path(path) if path else DEFAULT_CONFIG
+    p = config_path(path)
     cfg = json.loads(p.read_text())
     m = cfg["markers"]
     if "layout_mm" in m:
@@ -37,7 +49,11 @@ def load_config(path: str | Path | None = None) -> dict:
     r = cfg["robot"]
     if not Path(r["urdf"]).is_absolute():
         r["urdf"] = str(ROOT / r["urdf"])
-    # the lerobot calibration file (~/.cache/...) if this computer has it, else the copy in the repo
+    # a relative calibration file is relative to the repo (a dataset's snapshot); a ~/.cache one is
+    # used if this computer has it, else the copy in the repo
+    cf = Path(r["calibration_file"]).expanduser()
+    if not cf.is_absolute() and not str(r["calibration_file"]).startswith("~"):
+        r["calibration_file"] = str(ROOT / cf)
     if not Path(r["calibration_file"]).expanduser().exists() and r.get("calibration_fallback"):
         fb = Path(r["calibration_fallback"]).expanduser()
         fb = fb if fb.is_absolute() else ROOT / fb

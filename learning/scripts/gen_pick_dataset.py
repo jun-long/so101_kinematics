@@ -8,13 +8,20 @@ the free slot nearest the robot. Every pick is saved as its own episode if that 
 zone, with the target the policy is given (detected cube, IK wrist rolls, slot) and progress labels.
 
     python scripts/gen_pick_dataset.py --limit 4 --workers 2 --root /tmp/pick_test   # quick test
-    python scripts/gen_pick_dataset.py --rounds 16 --workers 10                      # full (data/sim_pick_v3)
+    python scripts/gen_pick_dataset.py --rounds 16 --workers 10                      # full (data/sim_pick_v4)
     python scripts/gen_pick_dataset.py --rounds 16 --workers 10 --resume             # continue after a stop
+
+Every dataset keeps the settings it was made with, next to it: <root>_project.json (a copy of
+config/project.json, or --config) and <root>_calibration.json (the arm calibration, or --calibration;
+not in git). They are written on the first run and used again by --resume, so a dataset and its
+project.json always match. To use a dataset's settings elsewhere (eval, plots):
+    SO101_CONFIG=data/sim_pick_v4_project.json python scripts/eval_pick_policy.py ...
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import importlib.util
 import json
 import multiprocessing as mp
@@ -50,6 +57,40 @@ def _run(job):
     return {"job": job, "segs": segs, "info": info, "seconds": round(time.time() - t0, 1)}
 
 
+def settings_snapshot(root: Path, args) -> Path:
+    """<root>_project.json + <root>_calibration.json: written once, then reused (--resume)."""
+    import shutil
+
+    from state_act.common import use_kin
+
+    use_kin()
+    from pickcube.config import ROOT as REPO, config_path, load_config
+
+    snap = root.parent / f"{root.name}_project.json"
+    calib = root.parent / f"{root.name}_calibration.json"
+    if snap.exists():
+        if not args.resume:
+            sys.exit(f"{snap} exists (dataset already started): use --resume, or another --root")
+        if args.config or args.calibration:
+            print(f"--resume: --config / --calibration ignored, the dataset keeps {snap.name}")
+        return snap
+    src = config_path(args.config)
+    cfg = json.loads(src.read_text())
+    cal_src = Path(args.calibration).expanduser() if args.calibration else Path(load_config(src)["robot"]["calibration_file"])
+    snap.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(cal_src, calib)
+    try:
+        cal_ref = str(calib.resolve().relative_to(REPO))
+    except ValueError:
+        cal_ref = str(calib.resolve())
+    cfg["robot"]["calibration_file"] = cal_ref
+    cfg["robot"]["calibration_fallback"] = "~/.cache/huggingface/lerobot/calibration/robots/so_follower/my_awesome_follower_arm.json"
+    note = (f"{root.name} 是用這份設定產生的 (複製自 {src}，{time.strftime('%Y-%m-%d %H:%M')})；手臂校正檔 = {calib.name} "
+            f"(複製自 {cal_src}，不在 git 裡)。用這份資料的設定：SO101_CONFIG={snap}")
+    snap.write_text(json.dumps({"_snapshot": note, **cfg}, indent=2, ensure_ascii=False) + "\n")
+    return snap
+
+
 def v2_jobs(cfg, args):
     spec = importlib.util.spec_from_file_location("gen_sim_dataset", ROOT / "scripts" / "gen_sim_dataset.py")
     gen = importlib.util.module_from_spec(spec)
@@ -61,8 +102,10 @@ def v2_jobs(cfg, args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root", default=str(ROOT / "data" / "sim_pick_v3"))
-    ap.add_argument("--repo-id", default="group1/sim_pick_v3")
+    ap.add_argument("--root", default=str(ROOT / "data" / "sim_pick_v4"))
+    ap.add_argument("--repo-id", default="group1/sim_pick_v4")
+    ap.add_argument("--config", default=None, help="project.json to generate with (default: $SO101_CONFIG or config/project.json)")
+    ap.add_argument("--calibration", default=None, help="arm calibration json (default: the config's robot.calibration_file)")
     ap.add_argument("--grid-mm", type=float, default=30.0)
     ap.add_argument("--yaw-bins", type=int, default=4)
     ap.add_argument("--p-two", type=float, default=0.5)
@@ -75,9 +118,12 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
+    root = Path(args.root)
+    snap = settings_snapshot(root, args)
+    os.environ["SO101_CONFIG"] = str(snap)  # this process and the (spawned) workers
+    print(f"settings: {snap}\ncalibration: {json.loads(snap.read_text())['robot']['calibration_file']}")
     _worker_init()
     cells, jobs = v2_jobs(_CFG, args)
-    root = Path(args.root)
     log_path = root.parent / f"{root.name}_gen_log.jsonl"
     done = set()
     if args.resume and log_path.exists():

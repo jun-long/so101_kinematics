@@ -48,8 +48,8 @@ from state_act.target import DONE_PROGRESS, PHASE_END, target_env  # noqa: E402 
 import cv2  # noqa: E402
 from pickcube.config import load_config  # noqa: E402
 from pickcube.kinematics import ARM, SO101  # noqa: E402
-from pickcube.pipeline import perceive, slot_dark_fraction  # noqa: E402
-from pickcube.planner import choose_place_slot, in_place_zone, place_slots, place_target, plan_pick_place  # noqa: E402
+from pickcube.pipeline import choose_slot, perceive  # noqa: E402
+from pickcube.planner import in_place_zone, place_target, plan_pick_place  # noqa: E402
 from scripts.run_real import Arm, Camera, draw_plan  # noqa: E402  (the repo root's scripts/)
 from scripts.sim_run import draw_overlay  # noqa: E402
 
@@ -200,6 +200,16 @@ def main():
 
     print(f"loading {args.model}")
     pol = Policy(args.model, args.device, args.n_action_steps)
+    from state_act.common import dataset_settings, settings_diff
+
+    snap = dataset_settings(args.model)
+    if snap is not None:  # the robot uses config/project.json; the policy learned its dataset's settings
+        diff = settings_diff(load_config(snap), cfg)
+        log["model_settings"] = {"file": str(snap), "differs": diff}
+        if diff:
+            print(f"! the model was trained with {snap.name}; config/project.json differs (model vs now):")
+            for d in diff:
+                print("   ", d)
     video = None if (args.image or args.no_video or not rc.get("record_video", True)) else out / "run.mp4"
     cam = Camera(args, cfg, video)
     arm = Arm(args, cfg)
@@ -250,17 +260,15 @@ def main():
                 cv2.imwrite(str(out / f"seg{k + 1}_overlay.png"), overlay)
                 print("no cube left to pick")
                 break
-            dark = slot_dark_fraction(img, per.calib, cfg, place_slots(cfg, place_xy))
-            taken = [f > cfg["place"].get("slot_max_dark", 0.06) for f in dark]
-            slot, free = choose_place_slot(cfg, place_xy, taken=taken)
+            slot, free, slot_info = choose_slot(img, per, cfg, place_xy)
             if not free:
                 cv2.imwrite(str(out / f"seg{k + 1}_overlay.png"), overlay)
-                print(f"red zone full (slots taken: {taken}): stop")
+                print(f"red zone full ({slot_info}): stop")
                 break
             c = min(todo, key=lambda c: np.hypot(*c.xyz[:2]))
             frames, info = plan_pick_place(kin, c.xyz, c.yaw_deg, place_target(cfg, slot), cfg)
             entry = {"cube_xy": c.xyz[:2].round(1).tolist(), "cube_yaw": round(float(c.yaw_deg), 1),
-                     "slot": place_target(cfg, slot).round(1).tolist(), "slots_taken": taken}
+                     "slot": place_target(cfg, slot).round(1).tolist(), **slot_info}
             if frames is None:  # no wrist rolls without an IK plan
                 print("  IK plan failed (no wrist roll for the policy):", info)
                 entry["plan_error"] = info

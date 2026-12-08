@@ -84,8 +84,17 @@ def evaluate(model, trials=20, cubes_n=0, seed=1000, segment_seconds=20.0, max_s
     import torch
     from pickcube.config import load_config
 
+    import os
+
+    from state_act.common import dataset_settings
+
     policy, pre, post = load_policy(model, device, n_action_steps)
-    cfg = load_config()
+    # the simulation uses the settings the model's dataset was made with (<dataset>_project.json),
+    # unless $SO101_CONFIG says otherwise
+    snap = None if os.environ.get("SO101_CONFIG") else dataset_settings(model)
+    cfg = load_config(snap)
+    if not quiet:
+        print(f"settings: {snap or os.environ.get('SO101_CONFIG') or 'config/project.json'}")
     fps = cfg["motion"]["fps"]
     out = Path(out or ROOT / "outputs" / "eval_pick")
     out.mkdir(parents=True, exist_ok=True)

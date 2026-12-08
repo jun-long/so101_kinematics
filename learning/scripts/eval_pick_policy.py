@@ -1,0 +1,204 @@
+"""Run a v3 (one pick per segment) policy in MuJoCo, with the outer program of a real deployment.
+
+Each trial: random camera + 1-2 cubes uniformly random in the task region (same layouts as
+eval_sim_policy.py for the same --seed). Then, until every cube is in the red zone:
+  1. take a picture -> perception (ArUco selfcal + cube detection), no image goes to the policy
+  2. pick the nearest cube outside the red zone and the free slot nearest the robot; the IK planner
+     gives the wrist rolls -> observation.environment_state (state_act/pick.py)
+  3. the policy drives the arm (observation.state + environment_state -> 6 joints + progress)
+  4. the segment ends when the highest progress so far >= 0.9 and the arm has been back at the photo
+     pose for 0.5 s (or after --segment-seconds: timeout)
+
+    python scripts/eval_pick_policy.py outputs/train/act_pick/checkpoints/last/pretrained_model --trials 20
+    python scripts/eval_pick_policy.py <model> --trials 3 --video     # mp4 per trial -> outputs/eval_pick/
+    python scripts/eval_pick_policy.py <model> --trials 10 --view     # live MuJoCo window, real time
+    python scripts/eval_pick_policy.py <model> --start 7 --trials 8 --view   # only trial 7 (same layout as in the 40)
+    python scripts/eval_pick_policy.py <model> --layouts data/hard_layouts_v3.json --trials 0   # fixed layouts
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+if "--view" in sys.argv:  # the live viewer needs GLFW (a display), set before mujoco is imported
+    import os
+
+    os.environ["MUJOCO_GL"] = "glfw"
+
+from state_act.common import JOINTS  # noqa: E402
+from state_act.pick import DONE_PROGRESS, plan_target, target_env, nearest_true, cube_ok  # noqa: E402
+from state_act.sim import RecEpisode, perceive, pick_camera, sample_region  # noqa: E402
+
+ARM = JOINTS[:5]
+REST_TOL_DEG = 3.0
+REST_HOLD_S = 0.5
+
+
+def load_policy(model, device=None, n_action_steps=None):
+    import torch
+    from lerobot.configs.policies import PreTrainedConfig
+    from lerobot.policies.factory import get_policy_class, make_pre_post_processors
+
+    pcfg = PreTrainedConfig.from_pretrained(model)
+    pcfg.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    if n_action_steps:
+        pcfg.n_action_steps = n_action_steps
+    policy = get_policy_class(pcfg.type).from_pretrained(model, config=pcfg).to(pcfg.device).eval()
+    pre, post = make_pre_post_processors(pcfg, pretrained_path=model,
+                                         preprocessor_overrides={"device_processor": {"device": pcfg.device}})
+    return policy, pre, post
+
+
+def run_segment(ep, policy, pre, post, env, rest, fps, max_s):
+    """Drive the arm with the policy until done (progress + back at rest) or timeout."""
+    import torch
+
+    policy.reset()
+    maxp, still = 0.0, 0
+    for k in range(int(max_s * fps)):
+        s = np.array([ep.state()[j] for j in JOINTS], np.float32)
+        obs = {"observation.state": torch.from_numpy(s)[None], "observation.environment_state": torch.from_numpy(env)[None]}
+        with torch.inference_mode():
+            a = post(policy.select_action(pre(obs))).squeeze(0).cpu().numpy()
+        ep.cmd(dict(zip(JOINTS, map(float, a[:6]))))
+        maxp = max(maxp, float(a[6]))
+        at_rest = max(abs(s[i] - rest[i]) for i in range(len(ARM))) < REST_TOL_DEG
+        still = still + 1 if (maxp >= DONE_PROGRESS and at_rest) else 0
+        if still >= REST_HOLD_S * fps:
+            return "done", k + 1, maxp
+    return "timeout", int(max_s * fps), maxp
+
+
+def evaluate(model, trials=20, cubes_n=0, seed=1000, segment_seconds=20.0, max_segments=4, video=False, out=None,
+             device=None, quiet=False, n_action_steps=None, view=False, start=0, layouts=None) -> dict:
+    """layouts: optional list of {"cubes": [[x, y, yaw], ...], "seed": camera seed, "id": ...} (e.g.
+    make_hard_set.py) used instead of the random layouts of `seed`; trials = how many of them."""
+    import torch
+    from pickcube.config import load_config
+
+    policy, pre, post = load_policy(model, device, n_action_steps)
+    cfg = load_config()
+    fps = cfg["motion"]["fps"]
+    out = Path(out or ROOT / "outputs" / "eval_pick")
+    out.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(seed)
+    results = []
+    if layouts is not None:
+        trials = min(trials, len(layouts)) if trials else len(layouts)
+    for t in range(trials):
+        if layouts is not None:  # a given layout: its cubes, and the camera of its generation job seed
+            n = len(layouts[t]["cubes"])
+            cubes = [tuple(map(float, c)) for c in layouts[t]["cubes"]]
+            cam = pick_camera(cfg, np.random.default_rng(layouts[t]["seed"]))
+        else:
+            n = cubes_n or int(rng.integers(1, 3))  # same draws as eval_sim_policy.py -> same layouts per seed
+            cubes = [(x, y, float(rng.uniform(-45, 45))) for x, y in sample_region(cfg, rng, n, min_gap=60.0)]
+            cam = pick_camera(cfg, rng)
+        if t < start:  # the layouts are drawn in order: skip to trial `start`, same layouts as without it
+            continue
+        if view:
+            import mujoco.viewer  # noqa: F401
+        ep = RecEpisode(cfg, cubes, cam, viewer=view)
+        if view and not quiet:
+            print(f"trial {t}: {len(cubes)} cube(s) at " + ", ".join(f"({c[0]:.0f}, {c[1]:.0f}, yaw {c[2]:.0f})" for c in cubes), flush=True)
+        if video:
+            import cv2
+            import mujoco
+
+            ep.side_r = mujoco.Renderer(ep.m, 480, 640)
+            ep.vid = cv2.VideoWriter(str(out / f"trial_{t:03d}.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps, (1280, 480))
+        t0 = time.time()
+        ep.hold(0.5)
+        rest = np.array([ep.state()[j] for j in JOINTS], np.float32)
+        zone_xy, unreachable, segs, end = None, [], [], "max segments"
+        for _ in range(max_segments):
+            img = ep.camera_image()
+            per = perceive(img, cfg, ep.kin, ep.state(), "selfcal")
+            if per.error:
+                end = f"perception: {per.error}"
+                break
+            zone_xy = per.place_xy if zone_xy is None else zone_xy
+            c, slot, frames, why = plan_target(ep, cfg, per, zone_xy, img, unreachable)
+            if c is None:
+                end = why
+                break
+            if frames is None:  # the IK planner cannot reach it: no wrist rolls to give the policy
+                unreachable.append(c.xyz[:2])
+                segs.append({"plan_error": why})
+                continue
+            env = target_env(cfg, c, slot, frames)
+            k, err = nearest_true(ep, c.xyz)
+            how, nf, maxp = run_segment(ep, policy, pre, post, env, rest, fps, segment_seconds)
+            segs.append({"target": [round(float(v), 1) for v in (*c.xyz[:2], c.yaw_deg)], "detect_err_mm": round(err, 1),
+                         "end": how, "seconds": round(nf / fps, 1), "max_progress": round(maxp, 2),
+                         "placed": cube_ok(ep, cfg, k)})
+            if view and not quiet:
+                sg = segs[-1]
+                print(f"   segment {len(segs)}: target {sg['target']} (detect err {sg['detect_err_mm']} mm) -> {how} "
+                      f"after {sg['seconds']} s, max progress {sg['max_progress']}, placed {sg['placed']}", flush=True)
+        ep.hold(0.5)
+        final = [(p[:2].round(1).tolist(), bool(_in_zone(cfg, p)), bool(p[2] < cfg["cube"]["size_mm"] / 2 + 5))
+                 for p, _, _ in ep.cube_poses()]
+        ok = all(z and tb for _, z, tb in final)
+        r = {"trial": t, "layout_id": layouts[t].get("id") if layouts is not None else None, "success": ok, "cubes_true": [list(map(float, c)) for c in cubes], "final": final,
+             "segments": segs, "end": end, "n_segments": len([s for s in segs if "end" in s]),
+             "timeouts": len([s for s in segs if s.get("end") == "timeout"]), "wall_s": round(time.time() - t0, 1)}
+        results.append(r)
+        ep.close()
+        if not quiet:
+            print(f"trial {t:3d}: {'OK  ' if ok else 'FAIL'} cubes={n} segments={r['n_segments']} timeouts={r['timeouts']} "
+                  f"end='{end}' final={[(f[0], f[1]) for f in final]}", flush=True)
+    n_ok = sum(r["success"] for r in results)
+    n_c = sum(len(r["final"]) for r in results)
+    c_ok = sum(z and tb for r in results for _, z, tb in r["final"])
+    n_seg = sum(r["n_segments"] for r in results)
+    summary = {"model": str(model), "trials": len(results), "success": n_ok, "cubes": n_c, "cubes_placed": c_ok,
+               "segments": n_seg, "extra_segments": n_seg - c_ok, "timeouts": sum(r["timeouts"] for r in results),
+               "results": results}
+    (out / "summary.json").write_text(json.dumps(summary, indent=1, default=float))
+    if not quiet:
+        print(f"\nsuccessful trials {n_ok}/{len(results)}   cubes placed {c_ok}/{n_c}   segments {n_seg} "
+              f"(timeouts {summary['timeouts']})   -> {out / 'summary.json'}")
+    del policy
+    torch.cuda.empty_cache()
+    return summary
+
+
+def _in_zone(cfg, p):
+    from state_act.sim import mj_sim
+
+    return mj_sim.in_red_zone(cfg, p[:2])
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("model", help="pretrained_model folder of a lerobot-train checkpoint")
+    ap.add_argument("--trials", type=int, default=20)
+    ap.add_argument("--cubes", type=int, default=0, help="cubes per trial (0 = random 1-2)")
+    ap.add_argument("--seed", type=int, default=1000)
+    ap.add_argument("--segment-seconds", type=float, default=20.0, help="timeout of one segment")
+    ap.add_argument("--max-segments", type=int, default=4, help="max pick attempts per trial")
+    ap.add_argument("--n-action-steps", type=int, default=None, help="ACT: actions executed per predicted chunk")
+    ap.add_argument("--video", action="store_true")
+    ap.add_argument("--view", action="store_true", help="live MuJoCo viewer window (real time, needs a display)")
+    ap.add_argument("--layouts", default=None, help="json with fixed layouts (scripts/make_hard_set.py) instead of --seed; "
+                    "--trials 0 = all of them")
+    ap.add_argument("--start", type=int, default=0, help="first trial to run (earlier layouts are skipped, not changed)")
+    ap.add_argument("--out", default=str(ROOT / "outputs" / "eval_pick"))
+    ap.add_argument("--device", default=None)
+    a = ap.parse_args()
+    lay = json.loads(Path(a.layouts).read_text())["layouts"] if a.layouts else None
+    evaluate(a.model, a.trials, a.cubes, a.seed, a.segment_seconds, a.max_segments, a.video, a.out, a.device,
+             n_action_steps=a.n_action_steps, view=a.view, start=a.start, layouts=lay)
+
+
+if __name__ == "__main__":
+    main()

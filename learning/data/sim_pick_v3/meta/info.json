@@ -1,0 +1,121 @@
+{
+    "codebase_version": "v3.0",
+    "fps": 30,
+    "features": {
+        "observation.state": {
+            "dtype": "float32",
+            "shape": [
+                6
+            ],
+            "names": [
+                "shoulder_pan.pos",
+                "shoulder_lift.pos",
+                "elbow_flex.pos",
+                "wrist_flex.pos",
+                "wrist_roll.pos",
+                "gripper.pos"
+            ]
+        },
+        "observation.environment_state": {
+            "dtype": "float32",
+            "shape": [
+                8
+            ],
+            "names": [
+                "x_mm",
+                "y_mm",
+                "sin4yaw",
+                "cos4yaw",
+                "grasp_roll_deg",
+                "place_roll_deg",
+                "slot_x_mm",
+                "slot_y_mm"
+            ]
+        },
+        "action": {
+            "dtype": "float32",
+            "shape": [
+                7
+            ],
+            "names": [
+                "shoulder_pan.pos",
+                "shoulder_lift.pos",
+                "elbow_flex.pos",
+                "wrist_flex.pos",
+                "wrist_roll.pos",
+                "gripper.pos",
+                "progress"
+            ]
+        },
+        "cube_true": {
+            "dtype": "float32",
+            "shape": [
+                4
+            ],
+            "names": [
+                "true_x_mm",
+                "true_y_mm",
+                "true_sin4yaw",
+                "true_cos4yaw"
+            ]
+        },
+        "segment": {
+            "dtype": "float32",
+            "shape": [
+                3
+            ],
+            "names": [
+                "pick_index",
+                "cubes_left",
+                "detect_err_mm"
+            ]
+        },
+        "timestamp": {
+            "dtype": "float32",
+            "shape": [
+                1
+            ],
+            "names": null
+        },
+        "frame_index": {
+            "dtype": "int64",
+            "shape": [
+                1
+            ],
+            "names": null
+        },
+        "episode_index": {
+            "dtype": "int64",
+            "shape": [
+                1
+            ],
+            "names": null
+        },
+        "index": {
+            "dtype": "int64",
+            "shape": [
+                1
+            ],
+            "names": null
+        },
+        "task_index": {
+            "dtype": "int64",
+            "shape": [
+                1
+            ],
+            "names": null
+        }
+    },
+    "total_episodes": 10221,
+    "total_frames": 3603686,
+    "total_tasks": 1,
+    "chunks_size": 1000,
+    "data_files_size_in_mb": 100,
+    "video_files_size_in_mb": 200,
+    "data_path": "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet",
+    "video_path": null,
+    "robot_type": "so_follower",
+    "splits": {
+        "train": "0:10221"
+    }
+}

@@ -203,6 +203,33 @@ python scripts/plot_dataset.py --root data/sim_pick_v3                # 方塊�
 | `--workers` | 8 | 平行的模擬數 |
 | `--limit` | — | 只跑前 N 個配置（測試用） |
 
+## 4. 實機測試（`scripts/run_real_policy.py`）
+
+外層程式跟 `eval_pick_policy.py` 一樣，相機 / 手臂 / 安全設定直接用上層的 `scripts/run_real.py`；
+預設值（port、相機、速度、要不要確認）都來自 `config/project.json` 的 `real_run`。在 `learning/` 裡執行：
+
+```bash
+M=outputs/train/act_pick_b128_lr1e-4/checkpoints/050000/pretrained_model
+# 0) 不接手臂、不接相機：用存好的照片跑偵測 + 輸入 + 模型算一次
+python scripts/run_real_policy.py $M --image ../data/real_frames/ep040_f0000.png
+# 1) 接相機、不動手臂
+python scripts/run_real_policy.py $M --camera 0 --dry-run
+# 2) 實機：半速，每顆先問，進度到 0.15（方塊正上方）會停下來問對準了沒
+python scripts/run_real_policy.py $M --port /dev/ttyACM0 --camera 0
+# 3) 確定沒問題後
+python scripts/run_real_policy.py $M --speed 1.0 --yes
+```
+
+- 每段：回休息姿勢 → 拍照 → 選最近的方塊和空格 → IK 規劃器只用來算手腕角度（`grasp_roll` / `place_roll`）→ 模型每一幀讀 6 個馬達角度、輸出指令。
+- **進度只在手臂離開休息姿勢（> 3°）之後才算**：在休息姿勢時，開始和結束看起來一樣，模型在那裡會輸出進度 ≈ 1。
+  離開後進度從 0 開始往上，到 0.9 以上且回到休息姿勢 0.5 秒 = 這段做完。
+- 安全：每個指令都夾在校正檔的關節範圍內，再加 lerobot 的 `--max-rel-deg`（預設 10°）；進度過 0.40（夾完抬起）時讀夾爪，
+  < `gripper_holding_min` 代表沒夾到 → 停止這段、回休息；Ctrl+C 停住，按 Enter 慢慢回休息；結束時關扭力（`--keep-torque` 保持）。
+- `--speed 0.5` = 每一幀的間隔變兩倍（模型照樣一幀一幀輸出，只是送得比較慢）；`--segment-seconds` 是全速的秒數。
+- 輸出 `outputs/real_policy/<時間>/`：每段的照片、疊圖（綠線 = IK 規劃器會怎麼夾，用來對照模型）、
+  `seg<N>_traj.json`（每一幀的角度 / 指令 / 進度）、`log.json`、`run.mp4`。
+- 只在模擬資料上訓練過：第一次一定半速、手放在旁邊；實機的 offset、相機、夾爪都可能跟模擬不一樣。
+
 ## 程式
 
 | 檔案 | 用途 |
@@ -212,6 +239,7 @@ python scripts/plot_dataset.py --root data/sim_pick_v3                # 方塊�
 | `state_act/common.py` | 共用設定、v2 的 environment_state 編碼 |
 | `scripts/gen_pick_dataset.py` | 產生 v3 資料集 |
 | `scripts/train_pick.sh` | 訓練 v3 |
+| `scripts/run_real_policy.py` | v3 實機：相機 + lerobot 手臂，模型開手臂，外層程式同上 |
 | `scripts/eval_pick_policy.py` | v3 模擬評估（完整流程 + 進度判斷結束），可存影片、即時視窗、固定配置 |
 | `scripts/make_hard_set.py` | 從產生紀錄挑出老師失敗過的配置 → `data/hard_layouts_v3.json`（困難測試集） |
 | `scripts/plot_splits.py` | 訓練 / 驗證集 / 模擬驗證配置的分佈圖 |
@@ -236,4 +264,4 @@ v2 的結果（同一組 40 個配置）：最好的 checkpoint 放進 32/54 顆
 - 手臂正前方（x ≈ 100–130 mm、y 在 ±60 mm 內）停靠時夾爪會擋住相機：產生資料時這裡約 44% 的方塊一直沒被偵測到，
   資料也比較少。要改善得改拍照姿勢或偵測，改完要重新產生資料。
 - 模擬參數用 so101_kinematics 的 `config/project.json`；實機部署前要用實機的 offset。
-- 實機部署的程式（把 run_real 的 IK 執行換成 ACT）還沒寫，流程跟 `eval_pick_policy.py` 一樣。
+- 實機部署：`scripts/run_real_policy.py`（第 4 節），還沒在實機上測過。

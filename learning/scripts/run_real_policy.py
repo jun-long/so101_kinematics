@@ -1,6 +1,15 @@
 """Real SO-101 driven by a v3 ACT policy (no images into the policy): same outer program as
 eval_pick_policy.py (simulation) and the same camera / robot / safety code as ../scripts/run_real.py.
 
+Perception = the same as ../scripts/run_real.py (IK):
+  * red zone rebuilt from its far edge (camera side) in every photo, so a cube already placed in the
+    arm-side slot (hiding that part of the red outline) does not shift it; the last good zone is kept
+    in outputs/real_policy/red_zone.json (--reset-red-zone) for photos where the far edge is not found
+  * cube yaw from the top face's back edges (sub-pixel), position from the centroid matching with that
+    yaw (--cube-fit iou = the original silhouette fit)
+The functions come from scripts/run_real.py (perceive_test, refine_cubes). The policy gets the refined
+cube x/y/yaw (observation.environment_state) and the IK plan for the wrist rolls uses it as well.
+
 Each segment (one cube):
   1. arm at the rest pose -> photo -> perception (ArUco selfcal + cube detection)
   2. nearest cube outside the red zone + free slot (seen in the photo); the IK planner is run only to
@@ -51,6 +60,7 @@ from pickcube.kinematics import ARM, SO101  # noqa: E402
 from pickcube.pipeline import choose_slot, perceive  # noqa: E402
 from pickcube.planner import in_place_zone, place_target, plan_pick_place  # noqa: E402
 from scripts.run_real import Arm, Camera, draw_plan  # noqa: E402  (the repo root's scripts/)
+from scripts.run_real import perceive_test, refine_cubes  # noqa: E402  (far-edge red zone, edge yaw)
 from scripts.sim_run import draw_overlay  # noqa: E402
 
 REST_TOL_DEG = 3.0
@@ -172,7 +182,11 @@ def main():
     ap.add_argument("--keep-torque", action="store_true", help="keep the motors powered when exiting")
     ap.add_argument("--no-video", action="store_true")
     ap.add_argument("--reset-red-zone", action="store_true",
-                    help="forget the saved red zone (outputs/real_policy/red_zone.json) and detect it again")
+                    help="forget the last good red zone (outputs/real_policy/red_zone.json)")
+    ap.add_argument("--zone-outer-mm", type=float, nargs=2, default=[105.0, 55.0],
+                    help="outer size of the red tape outline (long, short); measured ~105 x 55")
+    ap.add_argument("--cube-fit", default="edges", choices=["edges", "iou"],
+                    help="cube xy/yaw: edges = from the top face's back edges (new); iou = original silhouette fit")
     ap.add_argument("--out", default=str(ROOT / "outputs" / "real_policy"))
     args = ap.parse_args()
     if args.image:
@@ -217,16 +231,16 @@ def main():
     print(f"robot: {'CONNECTED' if live else 'not connected (dry run)'}   camera: {args.image or args.camera}   "
           f"speed x{args.speed}   outputs -> {out}")
 
-    # red zone: the first one detected in a photo is kept (this run and later runs: red_zone.json);
-    # until one has been seen, the config position (place.center_marker_mm) is used
+    # red zone: rebuilt from its far edge in every photo (scripts/run_real.py perceive_test); the last good
+    # one is kept in red_zone.json for photos where the far edge is not found
     zone_file = Path(args.out) / "red_zone.json"
     zone_xy, unreachable = None, []
     if args.reset_red_zone and zone_file.exists():
         zone_file.unlink()
-        print("saved red zone forgotten")
+        print("last good red zone forgotten")
     if zone_file.exists():
         zone_xy = np.array(json.loads(zone_file.read_text())["place_xy"], float)
-        print(f"red zone: saved one ({zone_xy[0]:.1f}, {zone_xy[1]:.1f}) mm from {zone_file} (--reset-red-zone to detect again)")
+        print(f"red zone: last good one ({zone_xy[0]:.1f}, {zone_xy[1]:.1f}) mm from {zone_file}")
     log["red_zone_saved"] = None if zone_xy is None else zone_xy.round(1).tolist()
     try:
         if live:
@@ -237,25 +251,26 @@ def main():
             q_now = arm.q()
             img = cam.grab()
             cv2.imwrite(str(out / f"seg{k + 1}_photo.png"), img)
-            per = perceive(img, cfg, kin, q_now, args.method)
+            per, zone_xy, zone_how = perceive_test(img, cfg, kin, q_now, args.method, zone_file, zone_xy,
+                                                   args.zone_outer_mm)
             if per.error:
                 print("perception:", per.error)
                 log["segments"].append({"error": per.error})
                 break
-            if zone_xy is None and per.red_zone is not None:  # first detection: keep it
-                zone_xy = np.asarray(per.place_xy, float)
-                zone_file.write_text(json.dumps({"place_xy": zone_xy.round(2).tolist(), "run": out.name}))
-                zone_how = f"detected now ({zone_xy[0]:.1f}, {zone_xy[1]:.1f}) mm, saved -> {zone_file.name}"
-            elif zone_xy is not None:
-                zone_how = f"saved ({zone_xy[0]:.1f}, {zone_xy[1]:.1f}) mm"
-            else:
-                zone_how = "NOT seen yet (config position)"
+            refine_cubes(per, cfg, args.cube_fit, img=img)
             print(f"\n[{k + 1}] calibration {per.calib.method}, reprojection {per.calib.reproj_px:.2f}px, "
                   f"red zone {zone_how}, {len(per.cubes)} cube(s)")
-            place_xy = zone_xy if zone_xy is not None else per.place_xy
+            place_xy = zone_xy
             todo = [c for c in per.cubes if not in_place_zone(cfg, place_xy, c.xyz, 15.0)
                     and not any(np.hypot(*(c.xyz[:2] - u)) < skip_r for u in unreachable)]
+            for c in todo:
+                print(f"  cube ({c.xyz[0]:.1f}, {c.xyz[1]:.1f}) mm  yaw {c.yaw_deg:.1f} deg  [{c.fit}; "
+                      f"original IoU fit ({c.iou_xy[0]:.1f}, {c.iou_xy[1]:.1f}) yaw {c.iou_yaw:.0f}]")
             overlay = draw_overlay(img, per.calib, per.markers, per.cubes, per.red_zone, cfg)
+            for c in per.cubes:  # outline points used for the top-face edges (cyan)
+                if c.edge_px is not None:
+                    for q in c.edge_px.astype(int):
+                        cv2.circle(overlay, tuple(q), 1, (255, 255, 0), -1)
             if not todo:
                 cv2.imwrite(str(out / f"seg{k + 1}_overlay.png"), overlay)
                 print("no cube left to pick")
@@ -267,7 +282,9 @@ def main():
                 break
             c = min(todo, key=lambda c: np.hypot(*c.xyz[:2]))
             frames, info = plan_pick_place(kin, c.xyz, c.yaw_deg, place_target(cfg, slot), cfg)
-            entry = {"cube_xy": c.xyz[:2].round(1).tolist(), "cube_yaw": round(float(c.yaw_deg), 1),
+            entry = {"red_zone": np.round(place_xy, 1).tolist(), "red_zone_how": zone_how,
+                     "cube_xy": c.xyz[:2].round(1).tolist(), "cube_yaw": round(float(c.yaw_deg), 1),
+                     "cube_fit": c.fit, "cube_iou_xy": np.round(c.iou_xy, 1).tolist(), "cube_iou_yaw": c.iou_yaw,
                      "slot": place_target(cfg, slot).round(1).tolist(), **slot_info}
             if frames is None:  # no wrist rolls without an IK plan
                 print("  IK plan failed (no wrist roll for the policy):", info)

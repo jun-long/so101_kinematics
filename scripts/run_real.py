@@ -28,6 +28,10 @@ The real jaw lags its command (lerobot clips every command to present +- real_ru
 on the 12-15 logs it was still at 23-37 when the close command reached 0 and settled 0.3-0.6 s later,
 so at --speed 1.0 the arm lifted before the cube was held. The waits are in log.json (gripper_waits).
 
+Joint log: pick<N>_traj.json has the plan ("frames") and, once the arm has moved, "ticks": every
+command sent with the joints read back right after it ({"t", "phase", "cmd", "q"}, order = "joints"),
+so the real grasp point can be compared with the plan (learning/scripts/ik_grasp_error.py).
+
 Real SO-101: camera -> ArUco / cubes -> IK plan -> joint commands, cube by cube, into the red zone.
 Step-by-step guide and which config field to change for what: RUN_REAL.md. Defaults: config "real_run".
 
@@ -499,6 +503,8 @@ class Arm:
         self.grip_wait = not getattr(args, "no_gripper_wait", False)
         self.grip_wait_max_s = float(getattr(args, "gripper_wait_max_s", 3.0))
         self.waits = []  # one entry per gripper wait (phase, seconds, reading, why it ended)
+        self.ticks = None  # list = log every command with the joints read right after it (start_log)
+        self.t_log = 0.0
         if args.dry_run or args.image:
             return
         from lerobot.robots.so_follower import SO101Follower, SOFollowerRobotConfig
@@ -527,13 +533,26 @@ class Arm:
     def send(self, q: dict):
         self.robot.send_action({f"{j}.pos": float(q[j]) for j in JOINTS})
 
+    def start_log(self):
+        self.ticks, self.t_log = [], time.perf_counter()
+
+    def _log(self, phase, cmd: dict, q: dict | None = None):
+        """One tick: time, plan phase, command sent, present joints (read now unless given)."""
+        if self.ticks is None or self.robot is None:
+            return
+        q = self.q() if q is None else q
+        self.ticks.append({"t": round(time.perf_counter() - self.t_log, 3), "phase": phase,
+                           "cmd": [round(float(cmd[j]), 2) for j in JOINTS], "q": [round(q[j], 2) for j in JOINTS]})
+
     def play(self, frames):
         """Send the frames at the control rate. After the last frame of a gripper phase, wait (arm still)
-        until the jaw has stopped."""
+        until the jaw has stopped. With start_log(): every tick is logged (command + present joints)."""
         dt = 1.0 / self.fps
         t = time.perf_counter()
         for i, f in enumerate(frames):
-            self.send({j: f[f"{j}.pos"] for j in JOINTS})
+            cmd = {j: f[f"{j}.pos"] for j in JOINTS}
+            self.send(cmd)
+            self._log(f.get("_phase", "move"), cmd)
             t += dt
             time.sleep(max(0.0, t - time.perf_counter()))
             ph = f.get("_phase")
@@ -555,7 +574,9 @@ class Arm:
         while True:
             self.send(q)
             time.sleep(dt)
-            g = self.q()["gripper"]
+            qn = self.q()
+            self._log(phase + "_wait", q, qn)
+            g = qn["gripper"]
             hist.append(g)
             el = time.perf_counter() - t0
             if abs(g - target) <= tol:
@@ -759,34 +780,45 @@ def main():
                 unreachable.append(c.xyz[:2])
                 continue
 
-            # start the plan from where the arm really is
-            arm.move_to({j: frames[0][f"{j}.pos"] for j in JOINTS})
-            arm.waits = entry["gripper_waits"] = []
-            i0 = 0
-            if args.hover:
-                i_hover = max(i for i, f in enumerate(frames) if f["_phase"] == "to_cube")
-                arm.play(frames[:i_hover + 1])
-                i0 = i_hover + 1
-                if input("  above the cube: aligned? Enter = go down, a = abort (back to rest): ").strip().lower() == "a":
-                    entry["aborted_at"] = "hover"
+            # every tick (command + joints read back) -> pick<N>_traj.json 'ticks', even after Ctrl+C
+            try:
+                # start the plan from where the arm really is
+                arm.waits = entry["gripper_waits"] = []
+                arm.start_log()
+                arm.move_to({j: frames[0][f"{j}.pos"] for j in JOINTS})
+                i0 = 0
+                if args.hover:
+                    i_hover = max(i for i, f in enumerate(frames) if f["_phase"] == "to_cube")
+                    arm.play(frames[:i_hover + 1])
+                    i0 = i_hover + 1
+                    if input("  above the cube: aligned? Enter = go down, a = abort (back to rest): ").strip().lower() == "a":
+                        entry["aborted_at"] = "hover"
+                        arm.move_to(rest)
+                        unreachable.append(c.xyz[:2])
+                        continue
+                # down, close, then check the gripper before carrying anything
+                i_close = max(i for i, f in enumerate(frames) if f["_phase"] == "close")
+                arm.play(frames[i0:i_close + 1])
+                time.sleep(0.3)
+                g = arm.q()["gripper"]
+                entry["gripper_after_close"] = round(g, 1)
+                if g < min_grip:
+                    print(f"  ! gripper closed to {g:.1f} (< {min_grip}): nothing grasped, back to rest")
+                    entry["grasp_missed"] = True
+                    arm.play([f for f in frames[i_close + 1:] if f["_phase"] == "lift"])
                     arm.move_to(rest)
-                    unreachable.append(c.xyz[:2])
                     continue
-            # down, close, then check the gripper before carrying anything
-            i_close = max(i for i, f in enumerate(frames) if f["_phase"] == "close")
-            arm.play(frames[i0:i_close + 1])
-            time.sleep(0.3)
-            g = arm.q()["gripper"]
-            entry["gripper_after_close"] = round(g, 1)
-            if g < min_grip:
-                print(f"  ! gripper closed to {g:.1f} (< {min_grip}): nothing grasped, back to rest")
-                entry["grasp_missed"] = True
-                arm.play([f for f in frames[i_close + 1:] if f["_phase"] == "lift"])
-                arm.move_to(rest)
-                continue
-            print(f"  holding (gripper {g:.1f}), placing")
-            arm.play(frames[i_close + 1:])
-            time.sleep(0.5)
+                print(f"  holding (gripper {g:.1f}), placing")
+                arm.play(frames[i_close + 1:])
+                time.sleep(0.5)
+            finally:
+                if arm.ticks:
+                    (out / f"pick{k + 1}_traj.json").write_text(json.dumps(
+                        {"fps": cfg["motion"]["fps"], "speed": args.speed, "joints": list(JOINTS),
+                         "cube_xy": entry["cube_xy"], "cube_yaw": entry["cube_yaw"],
+                         "gripper_after_close": entry.get("gripper_after_close"),
+                         "frames": frames, "ticks": arm.ticks}))
+                arm.ticks = None
     except KeyboardInterrupt:
         print("\nstopped (Ctrl+C): arm holds its position")
         log["interrupted"] = True

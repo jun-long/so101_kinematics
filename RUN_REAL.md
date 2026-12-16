@@ -100,7 +100,7 @@ python scripts/run_real.py --speed 1.0 --yes
 |---|---|
 | `pickN_photo.png` | 第 N 次拍的照片 |
 | `pickN_overlay.png` | 偵測結果加上規劃路徑（綠線 = 夾取瞬間的手臂姿勢，藍線 = 夾取點的移動路徑） |
-| `pickN_traj.json` | 送給手臂的每一格關節角度 |
+| `pickN_traj.json` | `frames` = 規劃的每一格關節角度；手臂有動時多 `ticks` = 實際送出的每一個指令 `cmd` 和緊接著讀回來的關節角度 `q`（含夾爪等待），加上方塊位置。比對實際夾取點：`cd learning && python scripts/ik_grasp_error.py ../outputs/real_run/<時間>`（ACT 的 `outputs/real_policy/<時間>` 也可以） |
 | `run.mp4` | 整段執行的相機錄影（30 fps，手臂動作過程也有），接相機時自動錄；`real_run.record_video: false` 或加 `--no-video` 關閉。用 `--image` 時不會錄 |
 | `log.json` | 每一次夾取的紀錄：方塊座標、格位、紅框裡看到的方塊 `cubes_in_zone`（`slot_mode: count`；`dark` 時是各格的黑色比例 `slots_dark`）、夾爪讀值 `gripper_after_close`、是否沒夾到或中途放棄 |
 

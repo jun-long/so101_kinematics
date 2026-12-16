@@ -76,11 +76,13 @@ def main():
         else:
             s = _load("eval_sim_policy").evaluate(model, args.trials, 0, args.seed, args.seconds, out=out / f"ckpt_{c.name}", quiet=True)
         rows[step] = {"step": step, "trials": args.trials, "seed": args.seed, "success": s["success"],
-                      "cubes": s["cubes"], "cubes_placed": s["cubes_placed"], "eval_loss": losses.get(step),
+                      "cubes": s["cubes"], "cubes_placed": s["cubes_placed"], "cubes_center": s.get("cubes_center_in_zone"),
+                      "eval_loss": losses.get(step),
                       "extra_segments": s.get("extra_segments"), "timeouts": s.get("timeouts"),
                       "minutes": round((time.time() - t0) / 60, 1)}
         r = rows[step]
         print(f"step {step:6d}: trials {r['success']}/{r['trials']}  cubes {r['cubes_placed']}/{r['cubes']}  "
+              f"(center in zone {r.get('cubes_center')})  "
               f"eval_loss {r['eval_loss']}  ({r['minutes']} min)", flush=True)
         (out / "summary.json").write_text(json.dumps({"checkpoints": [rows[k] for k in sorted(rows)]}, indent=1))
 

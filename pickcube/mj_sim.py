@@ -222,3 +222,12 @@ def in_red_zone(cfg, xy_mm, margin_mm=0.0) -> bool:
     up, right = marker_frame(cfg)
     d = np.asarray(xy_mm, float) - [cx, cy]
     return abs(d @ right) <= w / 2 - margin_mm and abs(d @ up) <= h / 2 - margin_mm
+
+
+def cube_in_red_zone(cfg, xy_mm, yaw_deg, margin_mm=0.0) -> bool:
+    """Is the whole cube (all 4 bottom corners, its true yaw) inside the red outline?"""
+    s = float(cfg["cube"]["size_mm"]) / 2
+    a = np.deg2rad(yaw_deg)
+    R = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    corners = np.asarray(xy_mm, float)[:2] + np.array([[s, s], [s, -s], [-s, -s], [-s, s]]) @ R.T
+    return all(in_red_zone(cfg, c, margin_mm) for c in corners)

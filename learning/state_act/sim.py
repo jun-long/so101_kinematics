@@ -175,8 +175,8 @@ class RecEpisode(Episode):
 
     def success(self) -> tuple[bool, list]:
         half = self.cfg["cube"]["size_mm"] / 2
-        final = [(p[:2].round(1).tolist(), bool(mj_sim.in_red_zone(self.cfg, p[:2])), bool(p[2] < half + 5))
-                 for p, _, _ in self.cube_poses()]
+        final = [(p[:2].round(1).tolist(), bool(mj_sim.cube_in_red_zone(self.cfg, p[:2], yaw)), bool(p[2] < half + 5))
+                 for p, yaw, _ in self.cube_poses()]  # whole cube inside the red outline, lying flat
         return all(z and t for _, z, t in final), final
 
 

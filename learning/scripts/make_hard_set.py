@@ -27,7 +27,7 @@ def main():
         if not failed:
             continue
         hard.append({"id": d["id"], "seed": d["seed"], "cubes": d["cubes"],
-                     "teacher": {"all_placed": d["all_placed"], "cubes_placed": sum(z for _, z in d["final"]),
+                     "teacher": {"all_placed": d["all_placed"], "cubes_placed": sum(f[1] for f in d["final"]),
                                  "failed_picks": [{"pick": s["pick"], "true": s["true"], "detected": s["detected"],
                                                    "detect_err_mm": s["detect_err_mm"]} for s in failed]}})
     Path(args.out).write_text(json.dumps({"source": Path(args.log).name, "layouts": hard}, indent=1))

@@ -154,9 +154,11 @@ def evaluate(model, trials=20, cubes_n=0, seed=1000, segment_seconds=20.0, max_s
                 print(f"   segment {len(segs)}: target {sg['target']} (detect err {sg['detect_err_mm']} mm) -> {how} "
                       f"after {sg['seconds']} s, max progress {sg['max_progress']}, placed {sg['placed']}", flush=True)
         ep.hold(0.5)
-        final = [(p[:2].round(1).tolist(), bool(_in_zone(cfg, p)), bool(p[2] < cfg["cube"]["size_mm"] / 2 + 5))
-                 for p, _, _ in ep.cube_poses()]
-        ok = all(z and tb for _, z, tb in final)
+        # (xy, whole cube inside the red outline, lying flat, center inside)
+        final = [(p[:2].round(1).tolist(), bool(_in_zone(cfg, p, yaw)), bool(p[2] < cfg["cube"]["size_mm"] / 2 + 5),
+                  bool(_in_zone(cfg, p)))
+                 for p, yaw, _ in ep.cube_poses()]
+        ok = all(z and tb for _, z, tb, _ in final)
         r = {"trial": t, "layout_id": layouts[t].get("id") if layouts is not None else None, "success": ok, "cubes_true": [list(map(float, c)) for c in cubes], "final": final,
              "segments": segs, "end": end, "n_segments": len([s for s in segs if "end" in s]),
              "timeouts": len([s for s in segs if s.get("end") == "timeout"]), "wall_s": round(time.time() - t0, 1)}
@@ -167,24 +169,27 @@ def evaluate(model, trials=20, cubes_n=0, seed=1000, segment_seconds=20.0, max_s
                   f"end='{end}' final={[(f[0], f[1]) for f in final]}", flush=True)
     n_ok = sum(r["success"] for r in results)
     n_c = sum(len(r["final"]) for r in results)
-    c_ok = sum(z and tb for r in results for _, z, tb in r["final"])
+    c_ok = sum(z and tb for r in results for _, z, tb, _ in r["final"])
+    c_center = sum(zc and tb for r in results for _, _, tb, zc in r["final"])
     n_seg = sum(r["n_segments"] for r in results)
-    summary = {"model": str(model), "trials": len(results), "success": n_ok, "cubes": n_c, "cubes_placed": c_ok,
+    summary = {"model": str(model), "trials": len(results), "success": n_ok, "cubes": n_c, "cubes_placed": c_ok, "cubes_center_in_zone": c_center,
                "segments": n_seg, "extra_segments": n_seg - c_ok, "timeouts": sum(r["timeouts"] for r in results),
                "results": results}
     (out / "summary.json").write_text(json.dumps(summary, indent=1, default=float))
     if not quiet:
-        print(f"\nsuccessful trials {n_ok}/{len(results)}   cubes placed {c_ok}/{n_c}   segments {n_seg} "
+        print(f"\nsuccessful trials {n_ok}/{len(results)}   cubes placed {c_ok}/{n_c} (whole cube in the red zone; "
+              f"center only: {c_center}/{n_c})   segments {n_seg} "
               f"(timeouts {summary['timeouts']})   -> {out / 'summary.json'}")
     del policy
     torch.cuda.empty_cache()
     return summary
 
 
-def _in_zone(cfg, p):
+def _in_zone(cfg, p, yaw=None):
+    """yaw given: the whole cube inside the red outline; else only its center."""
     from state_act.sim import mj_sim
 
-    return mj_sim.in_red_zone(cfg, p[:2])
+    return mj_sim.in_red_zone(cfg, p[:2]) if yaw is None else mj_sim.cube_in_red_zone(cfg, p[:2], yaw)
 
 
 def main():

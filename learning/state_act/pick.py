@@ -49,8 +49,9 @@ def nearest_true(ep, xy):
 
 
 def cube_ok(ep, cfg, k) -> bool:
-    p = ep.cube_poses()[k][0]
-    return bool(mj_sim.in_red_zone(cfg, p[:2])) and bool(p[2] < cfg["cube"]["size_mm"] / 2 + 5)
+    """Placed = the whole cube inside the red outline (not only its center) and lying flat."""
+    p, yaw, _ = ep.cube_poses()[k]
+    return bool(mj_sim.cube_in_red_zone(cfg, p[:2], yaw)) and bool(p[2] < cfg["cube"]["size_mm"] / 2 + 5)
 
 
 def true_yaws(ep):
@@ -113,7 +114,9 @@ def record_segments(cfg, cubes, cam, method="selfcal", max_picks=4, match_mm=25.
                                      "frames": int(len(P)), "seconds": round(len(P) / fps, 1)})
     except Exception as e:  # noqa: BLE001
         info["error"] = repr(e)
-    info["final"] = [(p[:2].round(1).tolist(), bool(mj_sim.in_red_zone(cfg, p[:2]))) for p, _, _ in ep.cube_poses()]
-    info["all_placed"] = all(z for _, z in info["final"])
+    # (xy, whole cube inside the red outline, center inside)
+    info["final"] = [(p[:2].round(1).tolist(), bool(mj_sim.cube_in_red_zone(cfg, p[:2], yaw)), bool(mj_sim.in_red_zone(cfg, p[:2])))
+                     for p, yaw, _ in ep.cube_poses()]
+    info["all_placed"] = all(f[1] for f in info["final"])
     ep.close()
     return segs, info

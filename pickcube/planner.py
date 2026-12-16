@@ -147,7 +147,15 @@ def plan_pick_place(kin: SO101, cube_xyz, cube_yaw, place_xy, cfg, max_step_deg:
     if p_pick is None:
         return None, f"cube at ({cx:.0f},{cy:.0f}) not reachable with a straight approach"
     held = kin.holding()  # after closing, the cube sits against the fixed finger
-    p_place = common_pitch(held, [P["place_hover"], P["release"]], None)
+    # place.release_pitch_deg: fixed tool pitch over the red zone (< -90 = the jaw tips lean back
+    # towards the robot), so the opening jaw does not drag the cube; if it does not reach, the most
+    # vertical pitch that does (as without the setting)
+    p_place, rp = None, cfg["place"].get("release_pitch_deg")
+    if rp is not None and all(held.ik(pt, 0.0, None, pitch_deg=float(rp), tol_deg=0.5).ok
+                              for pt in (P["place_hover"], P["release"])):
+        p_place = float(rp)
+    if p_place is None:
+        p_place = common_pitch(held, [P["place_hover"], P["release"]], None)
     if p_place is None:
         return None, f"red zone at ({px:.0f},{py:.0f}) not reachable"
 

@@ -57,8 +57,9 @@ def load_policy(model, device=None, n_action_steps=None):
     return policy, pre, post
 
 
-def run_segment(ep, policy, pre, post, env, rest, fps, max_s):
-    """Drive the arm with the policy until done (progress + back at rest) or timeout."""
+def run_segment(ep, policy, pre, post, env, rest, fps, max_s, trace=None):
+    """Drive the arm with the policy until done (progress + back at rest) or timeout. trace (list):
+    gets (present joints, gripper command) of every tick."""
     import torch
 
     policy.reset()
@@ -69,12 +70,43 @@ def run_segment(ep, policy, pre, post, env, rest, fps, max_s):
         with torch.inference_mode():
             a = post(policy.select_action(pre(obs))).squeeze(0).cpu().numpy()
         ep.cmd(dict(zip(JOINTS, map(float, a[:6]))))
+        if trace is not None:
+            trace.append((s, float(a[5])))
         maxp = max(maxp, float(a[6]))
         at_rest = max(abs(s[i] - rest[i]) for i in range(len(ARM))) < REST_TOL_DEG
         still = still + 1 if (maxp >= DONE_PROGRESS and at_rest) else 0
         if still >= REST_HOLD_S * fps:
             return "done", k + 1, maxp
     return "timeout", int(max_s * fps), maxp
+
+
+def grasp_error(ep, trace, cube_xy):
+    """Where the policy really grasped: the tick the gripper command has dropped to half of its
+    maximum so far (the jaw starts closing on the cube), present joints -> forward kinematics grasp
+    point, minus the true cube position before the segment. Returns {dx, dy, radial, tangential, mm}
+    (tangential > 0 = counter-clockwise from above) or None (the gripper never opened and closed)."""
+    g = np.array([c for _, c in trace])
+    if len(g) < 3 or g.max() < 30:
+        return None
+    imax = int(np.argmax(g >= 0.9 * g.max()))
+    drop = np.nonzero(g[imax:] < 0.5 * g[imax:].max())[0]
+    if not len(drop):
+        return None
+    q = trace[imax + int(drop[0])][0]
+    p = ep.kin.grasp_point(dict(zip(JOINTS, map(float, q))))
+    d = p[:2] - np.asarray(cube_xy[:2], float)
+    r = np.asarray(cube_xy[:2], float) / max(np.hypot(*cube_xy[:2]), 1e-6)
+    return {"dx": round(float(d[0]), 1), "dy": round(float(d[1]), 1), "radial": round(float(d @ r), 1),
+            "tangential": round(float(d @ np.array([-r[1], r[0]])), 1), "mm": round(float(np.hypot(*d)), 1)}
+
+
+def error_stats(results, key) -> dict:
+    v = [s[key]["mm"] for r in results for s in r["segments"] if s.get(key)]
+    if not v:
+        return {}
+    v = np.array(v)
+    return {"n": int(len(v)), "mean_mm": round(float(v.mean()), 2), "p90_mm": round(float(np.percentile(v, 90)), 2),
+            "max_mm": round(float(v.max()), 2)}
 
 
 def evaluate(model, trials=20, cubes_n=0, seed=1000, segment_seconds=20.0, max_segments=4, video=False, out=None,
@@ -145,10 +177,18 @@ def evaluate(model, trials=20, cubes_n=0, seed=1000, segment_seconds=20.0, max_s
                 continue
             env = target_env(cfg, c, slot, frames)
             k, err = nearest_true(ep, c.xyz)
-            how, nf, maxp = run_segment(ep, policy, pre, post, env, rest, fps, segment_seconds)
+            cube0 = ep.cube_poses()[k][0][:2].copy()
+            trace = []
+            how, nf, maxp = run_segment(ep, policy, pre, post, env, rest, fps, segment_seconds, trace)
+            # place error: where the cube ended vs the slot the policy was given (env slot x/y)
+            p_end = ep.cube_poses()[k][0][:2]
+            dp = p_end - np.asarray(env[6:8], float)
             segs.append({"target": [round(float(v), 1) for v in (*c.xyz[:2], c.yaw_deg)], "detect_err_mm": round(err, 1),
                          "end": how, "seconds": round(nf / fps, 1), "max_progress": round(maxp, 2),
-                         "placed": cube_ok(ep, cfg, k)})
+                         "placed": cube_ok(ep, cfg, k), "cube_true_xy": [round(float(v), 1) for v in cube0],
+                         "grasp_err": grasp_error(ep, trace, cube0),
+                         "place_err": {"dx": round(float(dp[0]), 1), "dy": round(float(dp[1]), 1),
+                                       "mm": round(float(np.hypot(*dp)), 1)}})
             if view and not quiet:
                 sg = segs[-1]
                 print(f"   segment {len(segs)}: target {sg['target']} (detect err {sg['detect_err_mm']} mm) -> {how} "
@@ -174,12 +214,17 @@ def evaluate(model, trials=20, cubes_n=0, seed=1000, segment_seconds=20.0, max_s
     n_seg = sum(r["n_segments"] for r in results)
     summary = {"model": str(model), "trials": len(results), "success": n_ok, "cubes": n_c, "cubes_placed": c_ok, "cubes_center_in_zone": c_center,
                "segments": n_seg, "extra_segments": n_seg - c_ok, "timeouts": sum(r["timeouts"] for r in results),
+               "grasp_err": error_stats(results, "grasp_err"), "place_err": error_stats(results, "place_err"),
                "results": results}
     (out / "summary.json").write_text(json.dumps(summary, indent=1, default=float))
     if not quiet:
         print(f"\nsuccessful trials {n_ok}/{len(results)}   cubes placed {c_ok}/{n_c} (whole cube in the red zone; "
               f"center only: {c_center}/{n_c})   segments {n_seg} "
               f"(timeouts {summary['timeouts']})   -> {out / 'summary.json'}")
+        for k, name in (("grasp_err", "grasp point - cube"), ("place_err", "cube end - slot")):
+            e = summary[k]
+            if e:
+                print(f"{name}: mean {e['mean_mm']} mm, p90 {e['p90_mm']} mm, max {e['max_mm']} mm ({e['n']} segments)")
     del policy
     torch.cuda.empty_cache()
     return summary

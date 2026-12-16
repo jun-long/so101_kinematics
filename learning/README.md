@@ -97,6 +97,7 @@ python -c "import torch; print(torch.__version__, torch.cuda.get_device_name(0),
 cd ~/so101_kinematics/learning
 bash scripts/train_pick.sh                                       # 100k 步、batch 64、lr 1e-5 → outputs/train/act_pick
 STEPS=100000 BATCH=128 LR=1e-4 NAME=act_pick_lr1e-4 bash scripts/train_pick.sh   # 對照組
+FK_LAMBDA=0.01 BATCH=128 LR=1e-4 NAME=act_pick_v7_fk0.01 bash scripts/train_pick.sh  # 加上夾取點 / 放置點 loss
 ```
 
 | 變數 | 預設 | 說明 |
@@ -106,6 +107,16 @@ STEPS=100000 BATCH=128 LR=1e-4 NAME=act_pick_lr1e-4 bash scripts/train_pick.sh  
 | `LR` | 1e-5 | ACT 預設；輸入只有 14 個數字，1e-4 可能學得更快，建議兩個都跑比較 |
 | `SAVE` | 5000 | 每幾步存一個 checkpoint，同時算一次驗證集 eval_loss |
 | `NAME` | act_pick | 輸出 `outputs/train/<NAME>`，log `outputs/train_<NAME>.log` |
+| `DATA` | data/sim_pick_v7 | 資料集 |
+| `FK_LAMBDA` | 0 | 第二個 loss 的權重（見下面）；0 = 原本的 ACT loss，只記錄不訓練 |
+
+- **第二個 loss（v7，`state_act/fk_loss.py`，`scripts/train_act_fk.py` = lerobot-train 加上它）**：ACT 原本的 loss 是正規化後關節角度的 L1，
+  pan 差 1° 在哪裡都一樣，但夾取點在半徑 290 mm 會偏約 5 mm（v5 右側遠處偏 15–18 mm 就是 pan 差 3–6°）。第二個 loss 用運動學算夾爪的位置（mm）：
+  - `grasp_mm`：目標夾取點在方塊附近（水平 20 mm 內、高度 40 mm 以下）的那幾格，預測和目標的夾取點距離；
+  - `place_mm`：同樣算方塊（夾著的位置）在格位附近的那幾格。
+  - loss = ACT loss + `FK_LAMBDA` ×（grasp_mm + place_mm）。兩個距離不管 λ 多少都會記錄：訓練 log 每 1000 步的 `grasp_mm` / `place_mm`，
+    驗證集在 `step N: eval_loss` 前一行 `eval_parts: l1=... grasp_mm=... place_mm=...`。比較 λ = 0 和 λ > 0 要看這些，不要看 eval_loss（λ > 0 時它包含第二個 loss）。
+  - checkpoint 還是一般的 ACT 模型，模擬驗證 / 實機程式不用改。
 
 - 驗證集：最後 10% 的段落不拿來訓練，每 `SAVE` 步算一次 `eval_loss`（log 裡的 `step N: eval_loss=...`）。
 - **一定要正規化 ENV**（腳本裡已經加了 `--policy.normalization_mapping`）：ACT 預設只正規化 VISUAL / STATE / ACTION，
@@ -121,7 +132,14 @@ STEPS=100000 BATCH=128 LR=1e-4 NAME=act_pick_lr1e-4 bash scripts/train_pick.sh  
 
 ```bash
 python scripts/validate_checkpoints.py outputs/train/act_pick --log outputs/train_act_pick.log --trials 40
+python scripts/make_cell_set.py --dataset sim_pick_v7       # 每格一顆的驗證組 -> data/cell_layouts_v7.json（只要做一次）
+python scripts/validate_checkpoints.py outputs/train/act_pick --log outputs/train_act_pick.log --layouts data/cell_layouts_v7.json
 ```
+
+- `--layouts`（v7 起建議用這個）：每個熱圖格子放一顆方塊、方塊角度取訓練資料角度之間最大空隙的中間（沒看過的角度），兩顆一組。
+  輸出在 `validation_cell_layouts_v7/`。
+- 每個 checkpoint 另外記錄 **夾取誤差**（夾爪開始合的那一格，實際關節 → 運動學夾取點 − 方塊位置，mm）和 **放置誤差**（方塊最後位置 − 給模型的格位，mm），
+  平均 / p90 / 最大，畫在 `validation.png` 第三張圖；有 `eval_parts` 的訓練 log 也一起列出驗證集的 grasp_mm / place_mm。
 
 - 每個 checkpoint 都跑**同一組** 40 個隨機配置（`--seed 2024`，1–2 顆方塊在任務區域內均勻隨機、隨機相機），用上面的完整流程。
 - 最好的 = 放進紅框的方塊最多（同分比整段成功數，再比 eval_loss）。
@@ -267,6 +285,7 @@ python scripts/run_real_policy.py $M --speed 1.0 --yes
 
 | 資料集 | 段數 | 說明 |
 |---|---|---|
+| `data/sim_pick_v7` | 10,231（4,614,927 幀，約 42.7 小時；93 次沒放好不存） | **v7**：同 v6，加上：夾爪動作獨立一步（手臂停住等夾爪真的停下來，模擬夾爪每秒 35–65 刻度、指令夾在目前位置 ±10，跟實機一樣慢）；空夾改在回休息姿勢途中（`place.close_empty_at 0.5`）；模擬方塊偵測用頂面邊線法（跟實機 run_real 一樣）；休息姿勢的手臂下方不生成方塊。設定在 `data/sim_pick_v7_project.json`（`sim` 區段）。驗證組 `data/cell_layouts_v7.json`（111 顆、56 次） |
 | `data/sim_pick_v6` | 10,106（3,726,009 幀，約 34.5 小時；206 次沒放好不存） | **v6**：同 v5，紅框位置照 12-10 實機照片重新量（`center_marker_mm [201.3,383.8]`）、`first_slot_shift_mm 0`、放下時夾爪固定 -95°（`release_pitch_deg`）；只存方塊**整顆**在紅框內的段落（v5 以前看中心）。設定在 `data/sim_pick_v6_project.json` |
 | `data/sim_pick_v5` | 10,271（3,896,143 幀，約 36 小時；121 次沒放好不存） | **v5**：同 v4，`grasp_offset_tip_mm [-27.5,-1.4]`（-20 夾爪尖會戳到方塊、-35 會推歪）。設定在 `data/sim_pick_v5_project.json` |
 | `data/sim_pick_v4` | 10,243（3,888,674 幀，約 36 小時；235 次沒夾到不存） | **v4**：同 v3 的格式，設定換成新夾爪（`grasp_offset_tip_mm [-20,-1.4]`、`gripper_open 95`、夾爪校正）、放開慢（`release_s 1.5`、`release_open 40`、`release_z 7`）、紅框數方塊選格位（`slot_mode count`）。設定在 `data/sim_pick_v4_project.json` |

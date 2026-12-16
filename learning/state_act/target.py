@@ -19,7 +19,7 @@ SEG_NAMES = ["pick_index", "cubes_left", "detect_err_mm"]
 # progress at the END of each planner phase (plan_pick_place's _phase labels, in order)
 PHASE_END = {"to_cube": 0.15, "descend": 0.20, "open_max": 0.25, "approach": 0.30, "close": 0.35,
              "lift": 0.42, "to_place": 0.60, "lower": 0.65, "release": 0.72, "retreat": 0.78,
-             "close_empty": 0.82, "rest": 1.00}
+             "return": 0.84, "close_empty": 0.88, "rest": 1.00}  # "return": place.close_empty_at (v7)
 DONE_PROGRESS = 0.9
 PRE_HOLD_S = 0.3   # still at the photo pose before moving (progress 0)
 POST_HOLD_S = 0.5  # still at the photo pose after returning (progress 1)

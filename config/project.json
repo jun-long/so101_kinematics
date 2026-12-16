@@ -115,6 +115,8 @@
     "release_pitch_deg": -95.0,
     "_release_pitch_note": "放置時 (紅框上方 -> 往下 -> 放開 -> 往上) 固定的夾爪角度：-90 = 垂直往下；< -90 = 夾爪尖端往手臂那邊收 (固定夾爪往紅線那邊斜、活動夾爪比較直)，讓打開的活動夾爪不要把方塊帶走 (實機放開時方塊會往活動夾爪那邊移 5-8 mm)。拿掉這個欄位 = 跟原本一樣自動選最垂直的角度；到不了時也自動改用那個角度",
     "_release_note": "放開方塊：夾爪在 release_s 秒內開到 release_open (0-100)。原本是 0.6 秒開到 gripper_open，張得太快會把方塊往活動夾爪那邊彈出去 (遙控錄製放開約 54/秒；0.6 秒開到 100 約 167/秒)。release_open 只要比夾住方塊時 (~15) 大一些就放得開",
+    "close_empty_at": 0.5,
+    "_close_empty_note": "放開方塊、退到紅框上方之後，空夾爪在回休息姿勢途中的哪裡合起來 (0 = 紅框上方，1 = 休息姿勢)；手臂停住再合。v6 在紅框上方合，合的途中夾爪讀值經過夾著方塊時的 ~15，ACT 以為還拿著方塊又放一次 (v6 trial 25)。拿掉 = 原本 (紅框上方合)",
     "align_to_zone": true,
     "_align_note": "true = 放下前轉手腕，讓方塊的邊跟紅框的邊平行 (轉不到時維持原本角度)；false = 夾起時什麼角度就什麼角度放",
     "slot_margin_mm": 10.0,
@@ -200,5 +202,19 @@
       -18.0,
       0.0
     ]
+  },
+  "sim": {
+    "_note": "只影響 MuJoCo (資料產生、模擬驗證)；舊資料集的設定檔沒有這段 = 原本的模擬",
+    "jaw_speed_units_s": [
+      35.0,
+      65.0
+    ],
+    "_jaw_speed_note": "模擬夾爪最快每秒動幾個刻度 (0-100)，每段隨機取 [最小, 最大]。實機 12-15 紀錄約 40-60/秒；原本模擬幾乎瞬間到位。另外跟 lerobot 一樣把夾爪指令夾在目前位置 ± real_run.gripper_max_rel",
+    "gripper_wait": true,
+    "_gripper_wait_note": "示範 (IK) 時每個夾爪動作 (open_max/close/release/close_empty) 做完後，手臂停住、繼續送同一格，直到夾爪真的停下來 (到目標或被方塊擋住)，同 scripts/run_real.py 的 Arm.wait_gripper",
+    "cube_fit": "edges",
+    "_cube_fit_note": "模擬的方塊偵測：edges = 跟實機 run_real 一樣，用頂面邊線算角度、再對位置 (refine_cubes)；iou = 原本的輪廓比對",
+    "rest_arm_clear_mm": 27.0,
+    "_rest_arm_clear_note": "方塊中心離休息姿勢手臂 (低於 45 mm 的部分，MuJoCo 網格) 至少這麼遠才會生成 (方塊半對角 21.2 + 餘量)；v6 驗證有方塊生成在夾爪上。拿掉 = 不檢查"
   }
 }

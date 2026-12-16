@@ -254,8 +254,18 @@ def plan_pick_place(kin: SO101, cube_xyz, cube_yaw, place_xy, cfg, max_step_deg:
     # (defaults = the original: to gripper_open in 0.6 s)
     gripper(float(cfg["place"].get("release_open", g_open)), "release", float(cfg["place"].get("release_s", 0.6)))
     cart_move(P["place_hover"], p_place, "retreat", held)
-    gripper(g_closed, "close_empty", 0.4)
-    joint_move({**rest, "gripper": g_closed}, "rest")
+    # place.close_empty_at: close the empty jaw part way back to rest (arm stopped), not above the red
+    # zone: closing there passes the gripper value of a held cube at the same pose as arriving with
+    # one, and the policy then placed again (v6). None = the original (close above the red zone).
+    f_close = cfg["place"].get("close_empty_at")
+    if f_close is None:
+        gripper(g_closed, "close_empty", 0.4)
+        joint_move({**rest, "gripper": g_closed}, "rest")
+    else:
+        q0 = cur()
+        joint_move({j: q0[j] + (rest[j] - q0[j]) * float(f_close) for j in ARM} | {"gripper": q0["gripper"]}, "return")
+        gripper(g_closed, "close_empty", 0.4)
+        joint_move({**rest, "gripper": g_closed}, "rest")
 
     q = np.array([[f[f"{j}.pos"] for j in ARM] for f in frames])
     jump = float(np.abs(np.diff(q, axis=0)).max())

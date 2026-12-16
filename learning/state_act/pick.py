@@ -65,6 +65,8 @@ def record_segments(cfg, cubes, cam, method="selfcal", max_picks=4, match_mm=25.
     ep = RecEpisode(cfg, cubes, cam)
     fps = cfg["motion"]["fps"]
     info = {"cubes": [list(map(float, c)) for c in cubes], "camera_f_px": float(cam.K[0, 0]), "segments": []}
+    if ep.jaw_speed is not None:
+        info["jaw_speed"] = round(ep.jaw_speed, 1)
     segs = []
     try:
         ep.hold(0.5)  # settle
@@ -94,12 +96,13 @@ def record_segments(cfg, cubes, cam, method="selfcal", max_picks=4, match_mm=25.
             ep.recording = True
             ep.hold(PRE_HOLD_S)
             n0 = len(ep.actions)
-            ep.execute(frames)
+            ep.waits = []
+            idx = ep.execute(frames)  # frame index of every tick (gripper waits repeat their frame)
             n1 = len(ep.actions)
             ep.hold(POST_HOLD_S)
             ep.recording = False
             P = np.zeros(len(ep.actions), np.float32)
-            P[n0:n1] = prog
+            P[n0:n1] = prog[np.asarray(idx)]
             P[n1:] = 1.0
             ok = cube_ok(ep, cfg, k) and err <= match_mm
             a = np.radians(4 * yaw_t)
@@ -108,10 +111,12 @@ def record_segments(cfg, cubes, cam, method="selfcal", max_picks=4, match_mm=25.
                          "env": env, "cube_true": np.array([pt[0], pt[1], np.sin(a), np.cos(a)], np.float32),
                          "segment": np.array([pick, left, err], np.float32)})
             info["segments"].append({"pick": pick, "ok": bool(ok), "detected": [round(float(v), 1) for v in (*c.xyz[:2], c.yaw_deg)],
+                                     **({"fit": c.fit} if hasattr(c, "fit") else {}),
                                      "true": [round(float(pt[0]), 1), round(float(pt[1]), 1), round(yaw_t, 1)],
                                      "detect_err_mm": round(err, 1), "slot": [round(float(v), 1) for v in place_target(cfg, slot)],
                                      "grasp_roll": round(float(env[4]), 1), "place_roll": round(float(env[5]), 1),
-                                     "frames": int(len(P)), "seconds": round(len(P) / fps, 1)})
+                                     "frames": int(len(P)), "seconds": round(len(P) / fps, 1),
+                                     **({"gripper_waits": ep.waits} if ep.waits else {})})
     except Exception as e:  # noqa: BLE001
         info["error"] = repr(e)
     # (xy, whole cube inside the red outline, center inside)

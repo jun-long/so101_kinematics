@@ -8,7 +8,7 @@ the free slot nearest the robot. Every pick is saved as its own episode if that 
 zone, with the target the policy is given (detected cube, IK wrist rolls, slot) and progress labels.
 
     python scripts/gen_pick_dataset.py --limit 4 --workers 2 --root /tmp/pick_test   # quick test
-    python scripts/gen_pick_dataset.py --rounds 16 --workers 10                      # full (data/sim_pick_v4)
+    python scripts/gen_pick_dataset.py --rounds 16 --workers 10                      # full (data/sim_pick_v7)
     python scripts/gen_pick_dataset.py --rounds 16 --workers 10 --resume             # continue after a stop
 
 Every dataset keeps the settings it was made with, next to it: <root>_project.json (a copy of
@@ -102,8 +102,8 @@ def v2_jobs(cfg, args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root", default=str(ROOT / "data" / "sim_pick_v4"))
-    ap.add_argument("--repo-id", default="group1/sim_pick_v4")
+    ap.add_argument("--root", default=str(ROOT / "data" / "sim_pick_v7"))
+    ap.add_argument("--repo-id", default="group1/sim_pick_v7")
     ap.add_argument("--config", default=None, help="project.json to generate with (default: $SO101_CONFIG or config/project.json)")
     ap.add_argument("--calibration", default=None, help="arm calibration json (default: the config's robot.calibration_file)")
     ap.add_argument("--grid-mm", type=float, default=30.0)

@@ -18,7 +18,7 @@ from __future__ import annotations
 import numpy as np
 
 from .common import JOINTS, TASK  # noqa: F401
-from .target import (ACTION_NAMES, DONE_PROGRESS, ENV_NAMES, PHASE_END, POST_HOLD_S, PRE_HOLD_S,  # noqa: F401
+from .target import (ACTION_NAMES, GripHold, PlaceRollLock, DONE_PROGRESS, ENV_NAMES, PHASE_END, POST_HOLD_S, PRE_HOLD_S,  # noqa: F401
                      SEG_NAMES, TRUE_NAMES, encode_target, features, phase_progress, target_env)
 from .sim import (RecEpisode, choose_place_slot, choose_slot, mj_sim, perceive, place_slots, place_target,  # noqa: F401
                   plan_pick_place, slot_dark_fraction)
@@ -125,3 +125,4 @@ def record_segments(cfg, cubes, cam, method="selfcal", max_picks=4, match_mm=25.
     info["all_placed"] = all(f[1] for f in info["final"])
     ep.close()
     return segs, info
+

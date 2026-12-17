@@ -52,7 +52,7 @@ ROOT = Path(__file__).resolve().parents[1]  # learning/
 sys.path.insert(0, str(ROOT))
 
 from state_act.common import JOINTS, kin_root  # noqa: E402
-from state_act.target import DONE_PROGRESS, PHASE_END, target_env  # noqa: E402  (no MuJoCo; puts the repo root on sys.path)
+from state_act.target import DONE_PROGRESS, PHASE_END, GripHold, PlaceRollLock, target_env  # noqa: E402  (no MuJoCo; puts the repo root on sys.path)
 
 import cv2  # noqa: E402
 from pickcube.config import load_config  # noqa: E402
@@ -118,6 +118,8 @@ def clip_to_limits(kin, q: dict) -> dict:
 
 def run_segment(arm, pol, kin, env, rest, args, cfg, min_grip):
     """Drive the arm with the policy. Returns (end, info, trajectory)."""
+    hold = GripHold(cfg["robot"]["gripper_closed"]) if args.hold_grip else None
+    lock = PlaceRollLock(env[5]) if args.lock_place_roll else None
     fps = cfg["motion"]["fps"]
     dt = 1.0 / (fps * args.speed)
     max_steps = int(args.segment_seconds * fps)
@@ -132,11 +134,19 @@ def run_segment(arm, pol, kin, env, rest, args, cfg, min_grip):
         # progress counts only once the arm has moved away from rest
         left = left or not at_rest
         a = pol.act(q, env)
-        cmd = clip_to_limits(kin, dict(zip(JOINTS, map(float, a[:6]))))
         p = float(a[6])
         if left:
             maxp = max(maxp, p)
-        traj.append({"q": [round(q[j], 2) for j in JOINTS], "cmd": [round(cmd[j], 2) for j in JOINTS], "progress": round(p, 3)})
+        g_policy = float(a[5])
+        if hold is not None:
+            a[5] = hold(maxp, q["gripper"], g_policy, k)
+        r_policy = float(a[4])
+        if lock is not None:
+            a[4] = lock(maxp, r_policy, k)
+        cmd = clip_to_limits(kin, dict(zip(JOINTS, map(float, a[:6]))))
+        traj.append({"q": [round(q[j], 2) for j in JOINTS], "cmd": [round(cmd[j], 2) for j in JOINTS], "progress": round(p, 3),
+                     **({"g_policy": round(g_policy, 2), "hold": hold.on} if hold is not None else {}),
+                     **({"roll_policy": round(r_policy, 2), "roll_lock": lock.on} if lock is not None else {})})
         if arm.robot is not None:
             arm.send(cmd)
         t += dt
@@ -157,8 +167,8 @@ def run_segment(arm, pol, kin, env, rest, args, cfg, min_grip):
             print(f"  holding (gripper {g:.1f})")
         still = still + 1 if (left and maxp >= DONE_PROGRESS and at_rest) else 0
         if still >= REST_HOLD_S * fps:
-            return "done", {"steps": k + 1, "max_progress": maxp}, traj
-    return "timeout", {"steps": max_steps, "max_progress": maxp}, traj
+            return "done", {"steps": k + 1, "max_progress": maxp, **(hold.info() if hold else {}), **(lock.info() if lock else {})}, traj
+    return "timeout", {"steps": max_steps, "max_progress": maxp, **(hold.info() if hold else {}), **(lock.info() if lock else {})}, traj
 
 
 def main():
@@ -178,6 +188,13 @@ def main():
     ap.add_argument("--no-hover-check", action="store_true", help="do not stop above the cube to ask")
     ap.add_argument("--yes", action="store_true", help="never ask (no confirmation, no hover stop)")
     ap.add_argument("--max-rel-deg", type=float, default=None, help="lerobot clip of one command vs the present position")
+    ap.add_argument("--hold-grip", action="store_true",
+                    help="keep the jaw commanded closed from the grasp (progress >= end of close, jaw reading < 30) "
+                         "until the progress reaches the way to the slot: stops the policy reopening the jaw right "
+                         "after the grasp (state_act.pick.GripHold)")
+    ap.add_argument("--lock-place-roll", action="store_true",
+                    help="place the cube square to the red outline: from above the slot (end of to_place) until the "
+                         "retreat ends, wrist_roll = the IK plan's place roll (state_act.target.PlaceRollLock)")
     ap.add_argument("--min-grip", type=float, default=None, help="gripper reading after the grasp below this = nothing held")
     ap.add_argument("--keep-torque", action="store_true", help="keep the motors powered when exiting")
     ap.add_argument("--no-video", action="store_true")

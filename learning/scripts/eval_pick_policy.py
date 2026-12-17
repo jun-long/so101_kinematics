@@ -34,7 +34,7 @@ if "--view" in sys.argv:  # the live viewer needs GLFW (a display), set before m
     os.environ["MUJOCO_GL"] = "glfw"
 
 from state_act.common import JOINTS  # noqa: E402
-from state_act.pick import DONE_PROGRESS, plan_target, target_env, nearest_true, cube_ok  # noqa: E402
+from state_act.pick import DONE_PROGRESS, GripHold, PlaceRollLock, plan_target, target_env, nearest_true, cube_ok  # noqa: E402
 from state_act.sim import RecEpisode, perceive, pick_camera, sample_region  # noqa: E402
 
 ARM = JOINTS[:5]
@@ -57,18 +57,26 @@ def load_policy(model, device=None, n_action_steps=None):
     return policy, pre, post
 
 
-def run_segment(ep, policy, pre, post, env, rest, fps, max_s, trace=None):
+def run_segment(ep, policy, pre, post, env, rest, fps, max_s, trace=None, hold=None, lock=None):
     """Drive the arm with the policy until done (progress + back at rest) or timeout. trace (list):
-    gets (present joints, gripper command) of every tick."""
+    gets (present joints, gripper command) of every tick. hold: a state_act.pick.GripHold (jaw kept
+    closed from the grasp to the way to the slot), as run_real_policy.py --hold-grip."""
     import torch
 
     policy.reset()
-    maxp, still = 0.0, 0
+    maxp, still, left, maxp_left = 0.0, 0, False, 0.0
     for k in range(int(max_s * fps)):
         s = np.array([ep.state()[j] for j in JOINTS], np.float32)
         obs = {"observation.state": torch.from_numpy(s)[None], "observation.environment_state": torch.from_numpy(env)[None]}
         with torch.inference_mode():
             a = post(policy.select_action(pre(obs))).squeeze(0).cpu().numpy()
+        left = left or max(abs(s[i] - rest[i]) for i in range(len(ARM))) >= REST_TOL_DEG
+        if left:
+            maxp_left = max(maxp_left, float(a[6]))
+        if hold is not None:
+            a[5] = hold(maxp_left, float(s[5]), float(a[5]), k)
+        if lock is not None:
+            a[4] = lock(maxp_left, float(a[4]), k)
         ep.cmd(dict(zip(JOINTS, map(float, a[:6]))))
         if trace is not None:
             trace.append((s, float(a[5])))
@@ -110,7 +118,7 @@ def error_stats(results, key) -> dict:
 
 
 def evaluate(model, trials=20, cubes_n=0, seed=1000, segment_seconds=20.0, max_segments=4, video=False, out=None,
-             device=None, quiet=False, n_action_steps=None, view=False, start=0, layouts=None) -> dict:
+             device=None, quiet=False, n_action_steps=None, view=False, start=0, layouts=None, hold_grip=False, lock_place_roll=False) -> dict:
     """layouts: optional list of {"cubes": [[x, y, yaw], ...], "seed": camera seed, "id": ...} (e.g.
     make_hard_set.py) used instead of the random layouts of `seed`; trials = how many of them."""
     import torch
@@ -179,12 +187,16 @@ def evaluate(model, trials=20, cubes_n=0, seed=1000, segment_seconds=20.0, max_s
             k, err = nearest_true(ep, c.xyz)
             cube0 = ep.cube_poses()[k][0][:2].copy()
             trace = []
-            how, nf, maxp = run_segment(ep, policy, pre, post, env, rest, fps, segment_seconds, trace)
+            hold = GripHold(cfg["robot"]["gripper_closed"]) if hold_grip else None
+            lock = PlaceRollLock(env[5]) if lock_place_roll else None
+            how, nf, maxp = run_segment(ep, policy, pre, post, env, rest, fps, segment_seconds, trace, hold, lock)
+            yaw_end = ep.cube_poses()[k][1]
             # place error: where the cube ended vs the slot the policy was given (env slot x/y)
             p_end = ep.cube_poses()[k][0][:2]
             dp = p_end - np.asarray(env[6:8], float)
             segs.append({"target": [round(float(v), 1) for v in (*c.xyz[:2], c.yaw_deg)], "detect_err_mm": round(err, 1),
-                         "end": how, "seconds": round(nf / fps, 1), "max_progress": round(maxp, 2),
+                         "end": how, "seconds": round(nf / fps, 1), "max_progress": round(maxp, 2), **(hold.info() if hold else {}), **(lock.info() if lock else {}),
+                         "place_yaw_err": round(float((yaw_end - zone_yaw_deg(cfg) + 45) % 90 - 45), 1),
                          "placed": cube_ok(ep, cfg, k), "cube_true_xy": [round(float(v), 1) for v in cube0],
                          "grasp_err": grasp_error(ep, trace, cube0),
                          "place_err": {"dx": round(float(dp[0]), 1), "dy": round(float(dp[1]), 1),
@@ -230,6 +242,14 @@ def evaluate(model, trials=20, cubes_n=0, seed=1000, segment_seconds=20.0, max_s
     return summary
 
 
+def zone_yaw_deg(cfg) -> float:
+    """Direction of the red outline in the base frame (deg): a cube square to it has yaw = this (mod 90)."""
+    from pickcube.vision import marker_frame
+
+    up, _ = marker_frame(cfg)
+    return float(np.rad2deg(np.arctan2(up[1], up[0])))
+
+
 def _in_zone(cfg, p, yaw=None):
     """yaw given: the whole cube inside the red outline; else only its center."""
     from state_act.sim import mj_sim
@@ -253,10 +273,14 @@ def main():
     ap.add_argument("--start", type=int, default=0, help="first trial to run (earlier layouts are skipped, not changed)")
     ap.add_argument("--out", default=str(ROOT / "outputs" / "eval_pick"))
     ap.add_argument("--device", default=None)
+    ap.add_argument("--lock-place-roll", action="store_true", help="wrist_roll = the IK place roll from above the slot "
+                    "until the retreat ends (state_act.target.PlaceRollLock, as run_real_policy.py --lock-place-roll)")
+    ap.add_argument("--hold-grip", action="store_true", help="keep the jaw closed from the grasp to the way to the slot "
+                    "(state_act.pick.GripHold, as run_real_policy.py --hold-grip)")
     a = ap.parse_args()
     lay = json.loads(Path(a.layouts).read_text())["layouts"] if a.layouts else None
     evaluate(a.model, a.trials, a.cubes, a.seed, a.segment_seconds, a.max_segments, a.video, a.out, a.device,
-             n_action_steps=a.n_action_steps, view=a.view, start=a.start, layouts=lay)
+             n_action_steps=a.n_action_steps, view=a.view, start=a.start, layouts=lay, hold_grip=a.hold_grip, lock_place_roll=a.lock_place_roll)
 
 
 if __name__ == "__main__":

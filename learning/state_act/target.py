@@ -64,3 +64,60 @@ def target_env(cfg, c, slot, frames) -> np.ndarray:
     """environment_state for one segment, from the detected cube, the slot and the IK plan."""
     roll = lambda ph: next(f["wrist_roll.pos"] for f in frames if f["_phase"] == ph)  # noqa: E731
     return encode_target(c.xyz[:2], c.yaw_deg, roll("close"), roll("release"), place_target(cfg, slot))
+
+
+class GripHold:
+    """Keep the jaw commanded closed from the grasp until the policy is on its way to the slot.
+
+    ACT sees only the present state: right after the grasp (arm just above the cube, jaw at ~16) looks
+    like the start of open_max (same place, jaw opening through ~16), and a new action chunk there can
+    reopen the jaw and drop the cube. Once the progress (counted after the arm has left rest) reached
+    the end of "close" with the jaw reading below `open_below`, every gripper command is replaced by
+    `closed` until the progress reaches `release_at` (end of "to_place"). Once per segment."""
+
+    def __init__(self, closed: float, start: float = PHASE_END["close"], release_at: float = PHASE_END["to_place"],
+                 open_below: float = 30.0):
+        self.closed, self.start, self.release_at, self.open_below = closed, start, release_at, open_below
+        self.on = self.done = False
+        self.overrides = 0
+        self.on_at = None
+
+    def __call__(self, maxp: float, g_state: float, g_cmd: float, k: int | None = None) -> float:
+        if not (self.on or self.done) and maxp >= self.start and g_state < self.open_below:
+            self.on, self.on_at = True, k
+        if self.on and maxp >= self.release_at:
+            self.on, self.done = False, True
+        if self.on:
+            if g_cmd > self.closed + 1.0:
+                self.overrides += 1
+            return self.closed
+        return g_cmd
+
+    def info(self) -> dict:
+        return {"hold_on_at": self.on_at, "hold_released": self.done, "hold_overrides": self.overrides}
+
+
+class PlaceRollLock:
+    """Place the cube square to the red outline: from the end of "to_place" (arm above the slot) until
+    the end of "retreat" (jaw open, arm going up), every wrist_roll command is replaced by the IK plan's
+    place roll (environment_state place_roll_deg, which turns the held cube parallel to the red outline,
+    planner place.align_to_zone). Progress counted after the arm has left rest. Once per segment."""
+
+    def __init__(self, place_roll: float, start: float = PHASE_END["to_place"], release_at: float = PHASE_END["retreat"]):
+        self.roll, self.start, self.release_at = float(place_roll), start, release_at
+        self.on = self.done = False
+        self.max_dev = 0.0
+        self.on_at = None
+
+    def __call__(self, maxp: float, roll_cmd: float, k: int | None = None) -> float:
+        if not (self.on or self.done) and maxp >= self.start:
+            self.on, self.on_at = True, k
+        if self.on and maxp >= self.release_at:
+            self.on, self.done = False, True
+        if self.on:
+            self.max_dev = max(self.max_dev, abs(roll_cmd - self.roll))
+            return self.roll
+        return roll_cmd
+
+    def info(self) -> dict:
+        return {"roll_lock_on_at": self.on_at, "roll_lock_released": self.done, "roll_lock_max_dev_deg": round(self.max_dev, 1)}

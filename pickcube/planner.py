@@ -7,6 +7,13 @@ by IK with a fixed tool pitch and wrist roll, so the gripper goes straight down 
 Sequence (per cube):
     rest -> hover above cube -> descend to pre_grasp_z -> open gripper to the max ->
     down to grasp_z -> close -> lift -> hover above red zone -> lower -> open -> up -> rest
+
+motion.open_in_transit (v8): the gripper opens on the way to the cube instead (with
+motion.open_above_z_mm: the arm first rises straight up from rest with the jaw closed, and the open
+command starts once the grasp point is above that height; "open_max" is then one frame at the hover point, where the arm waits until the jaw is fully
+open), so nothing before the grasp stops above the cube with the jaw passing the held-cube reading.
+motion.pick_lift_z_mm (v8): lift the held cube this high (default lift_z_mm), so the end of the lift is
+not the hover point where the arm waited for the jaw before the grasp.
 """
 
 from __future__ import annotations
@@ -140,6 +147,7 @@ def plan_pick_place(kin: SO101, cube_xyz, cube_yaw, place_xy, cfg, max_step_deg:
         "pre": np.array([cx, cy, m["pre_grasp_z_mm"]]),
         "grasp": np.array([cx, cy, m["grasp_z_mm"]]),
         "lift": np.array([cx, cy, m["lift_z_mm"]]),
+        "lift_top": np.array([cx, cy, m.get("pick_lift_z_mm", m["lift_z_mm"])]),
         "place_hover": np.array([px, py, m["lift_z_mm"]]),
         "release": np.array([px, py, cfg["place"]["release_z_mm"]]),
     }
@@ -170,12 +178,20 @@ def plan_pick_place(kin: SO101, cube_xyz, cube_yaw, place_xy, cfg, max_step_deg:
     def cur():
         return {j: frames[-1][f"{j}.pos"] for j in JOINTS}
 
-    def joint_move(q_to, phase):
+    def joint_move(q_to, phase, open_above=None):
+        """open_above (mm): the gripper is not interpolated: it stays where it is until the grasp point
+        of a frame is above this height, and from then on is commanded to q_to's value (it then moves
+        at the jaw's own speed); once open it stays open."""
         q0 = cur()
         d = max(abs(q_to[j] - q0[j]) for j in ARM)
         n = max(1, int(np.ceil(d / max_step_deg)))
+        opened = open_above is not None and q0["gripper"] == q_to["gripper"]
         for i in range(1, n + 1):
-            add({j: q0[j] + (q_to[j] - q0[j]) * i / n for j in JOINTS}, phase)
+            q = {j: q0[j] + (q_to[j] - q0[j]) * i / n for j in JOINTS}
+            if open_above is not None:
+                opened = opened or float(kin.grasp_point(q)[2]) > open_above
+                q["gripper"] = q_to["gripper"] if opened else q0["gripper"]
+            add(q, phase)
 
     def cart_move(to, pitch, phase, arm=kin):
         """Straight line of the controlled point, wrist roll held, warm-started frame to frame."""
@@ -241,13 +257,87 @@ def plan_pick_place(kin: SO101, cube_xyz, cube_yaw, place_xy, cfg, max_step_deg:
             last = res.reason
         raise RuntimeError(f"IK failed above the red zone: {last}")
 
+    def rise_point(z):
+        """Straight above the rest pose's grasp point at height z (rest wrist roll, any tool pitch), or None."""
+        tip = kin.grasp_point({**rest, "gripper": g_closed})
+        res = kin.ik(np.array([tip[0], tip[1], z]), g_closed, None, roll_q=rest["wrist_roll"], prev_q={**rest, "gripper": g_closed})
+        return res.q if res.ok else None
+
+    def wait_point(q_h, off):
+        """motion.open_wait_offset_mm (v8): where the arm stops to wait for the jaw to open: the hover
+        point moved this far sideways (towards the base first, then to either side, then away), so
+        it is not on the vertical line the held cube is lifted along. The first one reachable at the
+        pick pitch with the hover wrist roll; none (or 0) = the hover point itself."""
+        if off <= 0:
+            return q_h
+        u = P["hover"][:2] / max(np.linalg.norm(P["hover"][:2]), 1e-6)
+        v = np.array([-u[1], u[0]])
+        for d in (-u, v, -v, u):
+            pt = np.array([*(P["hover"][:2] + off * d), P["hover"][2]])
+            res = kin.ik(pt, g_closed, None, pitch_deg=p_pick, roll_q=q_h["wrist_roll"], prev_q=q_h)
+            if res.ok and max(abs(res.q[j] - q_h[j]) for j in ARM) < 45:
+                return res.q
+        return q_h
+
+    def lift_top(i_close):
+        """motion.pick_lift_z_mm (v8): on up from lift_z to pick_lift_z, so that where the lift ends is
+        far (in joint space) from every frame before the grasp: the policy, seeing only the present
+        joints, must not take the end of the lift for the way to the cube. Candidates: straight up at
+        the pick pitch, or a joint move to the IK solution at another tool pitch; the one whose end
+        is farthest from the pre-grasp frames (arm joints, deg) wins."""
+        pre = np.array([[f[f"{j}.pos"] for j in ARM] for f in frames[:i_close]])
+        n0, q0, best = len(frames), cur(), None
+        cands = [("cart", p_pick)] + [("joint", p) for p in _pitches(kin)]
+        for kind, p in cands:
+            del frames[n0:]
+            try:
+                if kind == "cart":
+                    cart_move(P["lift_top"], p, "lift")
+                else:
+                    res = kin.ik(P["lift_top"], q0["gripper"], pitch_deg=p, roll_q=q0["wrist_roll"], prev_q=q0, tol_deg=0.5)
+                    if not res.ok or max(abs(res.q[j] - q0[j]) for j in ARM) > 45:
+                        continue
+                    joint_move({**res.q, "gripper": q0["gripper"]}, "lift")
+            except RuntimeError:
+                continue
+            end = np.array([cur()[j] for j in ARM])
+            d = float(np.linalg.norm(pre - end, axis=1).min())
+            if best is None or d > best[0] + 1e-6:
+                best = (d, frames[n0:])
+        del frames[n0:]
+        if best is not None:
+            frames.extend(best[1])
+
     add({**rest, "gripper": g_closed}, "rest")
-    joint_move(ik_point(P["hover"], p_pick, yaw=cube_yaw), "to_cube")
-    cart_move(P["pre"], p_pick, "descend")
-    gripper(g_open, "open_max")  # 快到設定高度時夾爪開到最大
+    if m.get("open_in_transit", False):
+        # v8: open on the way to the cube; "open_max" = the hover frame again, where the arm waits for
+        # the jaw (sim gripper_wait / run_real wait_gripper) before going down
+        q_h = ik_point(P["hover"], p_pick, yaw=cube_yaw)
+        q_w = wait_point(q_h, float(m.get("open_wait_offset_mm", 0.0)))
+        z_open = m.get("open_above_z_mm")
+        if z_open is None:  # the jaw opens along the whole move
+            joint_move({**q_w, "gripper": g_open}, "to_cube")
+        else:
+            # motion.open_above_z_mm: first straight up from rest (jaw closed), the open command only
+            # once the grasp point is above z_open, so the opening jaw never sweeps low over a cube
+            # near the rest pose (v8a: 130 mm cubes pushed by the jaw opening right at rest)
+            q_r = rise_point(max(float(m["hover_z_mm"]), float(z_open) + 10.0))
+            if q_r is not None:
+                joint_move({**q_r, "gripper": g_open}, "to_cube", open_above=float(z_open))
+            joint_move({**q_w, "gripper": g_open}, "to_cube", open_above=float(z_open))
+        add(cur(), "open_max")
+        if q_w is not q_h:
+            cart_move(P["hover"], p_pick, "descend")
+        cart_move(P["pre"], p_pick, "descend")
+    else:
+        joint_move(ik_point(P["hover"], p_pick, yaw=cube_yaw), "to_cube")
+        cart_move(P["pre"], p_pick, "descend")
+        gripper(g_open, "open_max")  # 快到設定高度時夾爪開到最大
     cart_move(P["grasp"], p_pick, "approach")
     gripper(g_closed, "close", 0.8)
     cart_move(P["lift"], p_pick, "lift")
+    if P["lift_top"][2] > P["lift"][2] + 1e-6:
+        lift_top(frames.index(next(f for f in frames if f["_phase"] == "close")))
     joint_move(place_q(), "to_place")
     cart_move(P["release"], p_place, "lower", held)
     # place.release_open / release_s: open only part way and slowly, so the jaw does not flick the cube

@@ -76,7 +76,7 @@ def settings_snapshot(root: Path, args) -> Path:
         return snap
     src = config_path(args.config)
     cfg = json.loads(src.read_text())
-    cal_src = Path(args.calibration).expanduser() if args.calibration else Path(load_config(src)["robot"]["calibration_file"])
+    cal_src = Path(args.calibration).expanduser() if args.calibration else Path(load_config(src)["robot"]["calibration_file"]).expanduser()
     snap.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(cal_src, calib)
     try:
@@ -89,6 +89,34 @@ def settings_snapshot(root: Path, args) -> Path:
             f"(複製自 {cal_src}，不在 git 裡)。用這份資料的設定：SO101_CONFIG={snap}")
     snap.write_text(json.dumps({"_snapshot": note, **cfg}, indent=2, ensure_ascii=False) + "\n")
     return snap
+
+
+def compact_parquet(root: Path, max_mib: float = 100.0):
+    """LeRobotDataset appends every saved episode to the current data file as its own row group
+    (thousands per file), which nearly doubles the size (sim_pick_v8: 103.7 MiB per file, over
+    GitHub's 100 MiB). Rewrite every data file with more than one row group as one row group: same
+    rows in the same files, so meta/ (episode -> file, row ranges) stays valid."""
+    import gc
+
+    import pyarrow.parquet as pq
+
+    for f in sorted((root / "data").rglob("*.parquet")):
+        with f.open("rb") as fh:
+            if pq.ParquetFile(fh).metadata.num_row_groups <= 1:
+                continue
+        with f.open("rb") as fh:
+            t = pq.read_table(fh)
+        tmp = f.with_suffix(".parquet.tmp")
+        pq.write_table(t, tmp, row_group_size=len(t), compression="snappy")
+        with tmp.open("rb") as fh:
+            if not pq.read_table(fh).equals(t):
+                sys.exit(f"compacting {f} changed its rows: {tmp} left for a look")
+        del t
+        gc.collect()
+        os.replace(tmp, f)  # (Windows: only after every handle on f is closed)
+    for f in sorted((root / "data").rglob("*.parquet")):
+        mib = f.stat().st_size / 2**20
+        print(f"  {f.relative_to(root)}: {mib:.1f} MiB" + ("   ! over GitHub's 100 MiB" if mib >= max_mib else ""))
 
 
 def v2_jobs(cfg, args):
@@ -178,6 +206,7 @@ def main():
         print("\nstopped: saved episodes are kept; continue with --resume")
     finally:
         ds.finalize()
+        compact_parquet(root)
         print(f"\n{n_lay} layouts, {saved} episodes saved, {failed} failed picks this run; dataset "
               f"{ds.meta.total_episodes} episodes, {ds.meta.total_frames} frames -> {root}\nlog -> {log_path}")
 

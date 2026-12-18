@@ -57,9 +57,9 @@ def load_policy(model, device=None, n_action_steps=None):
     return policy, pre, post
 
 
-def run_segment(ep, policy, pre, post, env, rest, fps, max_s, trace=None, hold=None, lock=None):
+def run_segment(ep, policy, pre, post, env, rest, fps, max_s, trace=None, hold=None, lock=None, cube_k=None):
     """Drive the arm with the policy until done (progress + back at rest) or timeout. trace (list):
-    gets (present joints, gripper command) of every tick. hold: a state_act.pick.GripHold (jaw kept
+    gets (present joints, gripper command, height of cube cube_k in mm or None) of every tick. hold: a state_act.pick.GripHold (jaw kept
     closed from the grasp to the way to the slot), as run_real_policy.py --hold-grip."""
     import torch
 
@@ -79,7 +79,7 @@ def run_segment(ep, policy, pre, post, env, rest, fps, max_s, trace=None, hold=N
             a[4] = lock(maxp_left, float(a[4]), k)
         ep.cmd(dict(zip(JOINTS, map(float, a[:6]))))
         if trace is not None:
-            trace.append((s, float(a[5])))
+            trace.append((s, float(a[5]), None if cube_k is None else float(ep.cube_poses()[cube_k][0][2])))
         maxp = max(maxp, float(a[6]))
         at_rest = max(abs(s[i] - rest[i]) for i in range(len(ARM))) < REST_TOL_DEG
         still = still + 1 if (maxp >= DONE_PROGRESS and at_rest) else 0
@@ -93,7 +93,7 @@ def grasp_error(ep, trace, cube_xy):
     maximum so far (the jaw starts closing on the cube), present joints -> forward kinematics grasp
     point, minus the true cube position before the segment. Returns {dx, dy, radial, tangential, mm}
     (tangential > 0 = counter-clockwise from above) or None (the gripper never opened and closed)."""
-    g = np.array([c for _, c in trace])
+    g = np.array([t[1] for t in trace])
     if len(g) < 3 or g.max() < 30:
         return None
     imax = int(np.argmax(g >= 0.9 * g.max()))
@@ -106,6 +106,63 @@ def grasp_error(ep, trace, cube_xy):
     r = np.asarray(cube_xy[:2], float) / max(np.hypot(*cube_xy[:2]), 1e-6)
     return {"dx": round(float(d[0]), 1), "dy": round(float(d[1]), 1), "radial": round(float(d @ r), 1),
             "tangential": round(float(d @ np.array([-r[1], r[0]])), 1), "mm": round(float(np.hypot(*d)), 1)}
+
+
+def reopen_after_grasp(ep, trace, slot_xy, open_cmd=30.0, closed_jaw=30.0, near_slot_mm=30.0, drop_mm=20.0) -> dict | None:
+    """v8 check (PROJECT.md 5.1): did the policy command the jaw open again while carrying the cube?
+    grasp = after the jaw command has been at its maximum, the first tick the command is below
+    open_cmd and the jaw reading below closed_jaw (closed on the cube); until = the first tick after
+    that the held cube (FK of the present joints) is within near_slot_mm of the slot, horizontally (or
+    the end of the segment). Reopened = a gripper command above open_cmd in between; max_cmd = the
+    largest gripper command in between. Dropped = at some tick in between the cube (trace height) is
+    drop_mm or more further below the held point (FK of the present joints, holding()) than at the
+    grasp, after the cube had been lifted drop_mm above where it was grasped: it fell out of the jaw on
+    the way. not_lifted = the cube never got drop_mm above where it was grasped. (Not the cube height alone: the planned move
+    from the lift top down to above the slot lowers a held cube by 30 mm.) None = no grasp."""
+    g = np.array([t[1] for t in trace])
+    if len(g) < 3 or g.max() < 50:
+        return None
+    jaw = np.array([t[0][5] for t in trace])
+    i = int(np.argmax(g >= 0.9 * g.max()))
+    k = np.nonzero((g[i:] < open_cmd) & (jaw[i:] < closed_jaw))[0]
+    if not len(k):
+        return None
+    t0 = i + int(k[0])
+    held = ep.kin.holding()
+    t1 = len(g)
+    for t in range(t0, len(g)):
+        p = held.grasp_point(dict(zip(JOINTS, map(float, trace[t][0]))))
+        if np.hypot(*(p[:2] - np.asarray(slot_xy, float))) < near_slot_mm:
+            t1 = t
+            break
+    w = g[t0:t1]
+    bad = np.nonzero(w > open_cmd)[0]
+    drop = {}
+    if len(trace[0]) > 2 and trace[0][2] is not None and t1 > t0:
+        z = np.array([t[2] for t in trace[t0:t1]])
+        zh = np.array([held.grasp_point(dict(zip(JOINTS, map(float, t[0]))))[2] for t in trace[t0:t1]])
+        lag = (zh - z) - (zh[0] - z[0])  # how much further below the jaw the cube is than at the grasp
+        up = np.maximum.accumulate(z - z[0]) >= drop_mm  # has been lifted by then
+        i_d = np.nonzero((lag >= drop_mm) & up)[0]
+        drop = {"dropped": bool(len(i_d)), "not_lifted": bool(not up.any()), "drop_tick": int(t0 + i_d[0]) if len(i_d) else None,
+                "max_lift_mm": round(float(z.max() - z[0]), 1), "max_lag_mm": round(float(lag.max()), 1)}
+    return {**drop,"grasp_tick": t0, "slot_tick": t1 if t1 < len(g) else None, "reopened": bool(len(bad)),
+            "first_open_tick": int(t0 + bad[0]) if len(bad) else None, "open_ticks": int(len(bad)),
+            "max_cmd": round(float(w.max()), 1) if len(w) else None, "jaw_at_grasp": round(float(jaw[t0]), 1)}
+
+
+def reopen_stats(results, split_mm=210.0) -> dict:
+    out = {}
+    for name, sel in (("near", lambda r: r < split_mm), ("far", lambda r: r >= split_mm)):
+        S = [s for t in results for s in t["segments"] if "reopen" in s and sel(float(np.hypot(*s["cube_true_xy"])))]
+        G = [s for s in S if s["reopen"] is not None]
+        mc = np.array([s["reopen"]["max_cmd"] for s in G if s["reopen"].get("max_cmd") is not None])
+        D = [s for s in G if "dropped" in s["reopen"]]
+        out[name] = {"segments": len(S), "grasped": len(G), "reopened": sum(s["reopen"]["reopened"] for s in G),
+                     "max_cmd_p50_p95_max": [round(float(v), 1) for v in (np.percentile(mc, 50), np.percentile(mc, 95), mc.max())] if len(mc) else None,
+                     "dropped": sum(s["reopen"]["dropped"] for s in D), "not_lifted": sum(s["reopen"].get("not_lifted", False) for s in D),
+                     "drop_checked": len(D)}
+    return out
 
 
 def error_stats(results, key) -> dict:
@@ -189,7 +246,7 @@ def evaluate(model, trials=20, cubes_n=0, seed=1000, segment_seconds=20.0, max_s
             trace = []
             hold = GripHold(cfg["robot"]["gripper_closed"]) if hold_grip else None
             lock = PlaceRollLock(env[5]) if lock_place_roll else None
-            how, nf, maxp = run_segment(ep, policy, pre, post, env, rest, fps, segment_seconds, trace, hold, lock)
+            how, nf, maxp = run_segment(ep, policy, pre, post, env, rest, fps, segment_seconds, trace, hold, lock, cube_k=k)
             yaw_end = ep.cube_poses()[k][1]
             # place error: where the cube ended vs the slot the policy was given (env slot x/y)
             p_end = ep.cube_poses()[k][0][:2]
@@ -199,6 +256,7 @@ def evaluate(model, trials=20, cubes_n=0, seed=1000, segment_seconds=20.0, max_s
                          "place_yaw_err": round(float((yaw_end - zone_yaw_deg(cfg) + 45) % 90 - 45), 1),
                          "placed": cube_ok(ep, cfg, k), "cube_true_xy": [round(float(v), 1) for v in cube0],
                          "grasp_err": grasp_error(ep, trace, cube0),
+                         "reopen": reopen_after_grasp(ep, trace, env[6:8]),
                          "place_err": {"dx": round(float(dp[0]), 1), "dy": round(float(dp[1]), 1),
                                        "mm": round(float(np.hypot(*dp)), 1)}})
             if view and not quiet:
@@ -227,12 +285,19 @@ def evaluate(model, trials=20, cubes_n=0, seed=1000, segment_seconds=20.0, max_s
     summary = {"model": str(model), "trials": len(results), "success": n_ok, "cubes": n_c, "cubes_placed": c_ok, "cubes_center_in_zone": c_center,
                "segments": n_seg, "extra_segments": n_seg - c_ok, "timeouts": sum(r["timeouts"] for r in results),
                "grasp_err": error_stats(results, "grasp_err"), "place_err": error_stats(results, "place_err"),
-               "results": results}
+               "reopen": reopen_stats(results), "results": results}
     (out / "summary.json").write_text(json.dumps(summary, indent=1, default=float))
     if not quiet:
         print(f"\nsuccessful trials {n_ok}/{len(results)}   cubes placed {c_ok}/{n_c} (whole cube in the red zone; "
               f"center only: {c_center}/{n_c})   segments {n_seg} "
               f"(timeouts {summary['timeouts']})   -> {out / 'summary.json'}")
+        ro = summary["reopen"]
+        print("jaw commanded open (> 30) after the grasp, before above the slot: "
+              + ", ".join(f"{k} ({'<' if k == 'near' else '>='}210 mm) {v['reopened']}/{v['grasped']} segments" for k, v in ro.items()))
+        print("  max jaw command in that time p50/p95/max: " + ", ".join(f"{k} {v['max_cmd_p50_p95_max']}" for k, v in ro.items())
+              + " | cube dropped on the way (lifted >= 20 mm, then >= 20 mm further below the jaw than at the grasp): "
+              + ", ".join(f"{k} {v['dropped']}/{v['drop_checked']}" for k, v in ro.items())
+              + " | never lifted 20 mm: " + ", ".join(f"{k} {v['not_lifted']}" for k, v in ro.items()))
         for k, name in (("grasp_err", "grasp point - cube"), ("place_err", "cube end - slot")):
             e = summary[k]
             if e:

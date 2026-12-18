@@ -1,0 +1,227 @@
+{
+  "_snapshot": "sim_pick_v8 是用這份設定產生的 (複製自 D:\\workspace\\so101_kinematics\\config\\project.json，2026-12-18 10:36)；手臂校正檔 = sim_pick_v8_calibration.json (複製自 ..\\config\\calibration\\sim_pick_v7_calibration.json，不在 git 裡)。用這份資料的設定：SO101_CONFIG=data\\sim_pick_v8_project.json",
+  "_README": "所有可調參數都在這份檔案。實機執行步驟與『現象 -> 該調哪個欄位』對照表見 RUN_REAL.md。改完存檔即可，不用改 .py",
+  "real_run": {
+    "_note": "scripts/run_real.py 的預設值 (命令列參數會覆蓋這裡)",
+    "port": "/dev/ttyACM0",
+    "robot_id": "my_awesome_follower_arm",
+    "camera": "0",
+    "method": "selfcal",
+    "speed": 0.5,
+    "_speed_note": "1.0 = motion.fps 全速；0.5 = 半速",
+    "max_picks": 4,
+    "record_video": true,
+    "_record_video_note": "true = 整段執行過程的相機畫面存成 outputs/real_run/<時間>/run.mp4 (--no-video 可關)",
+    "hover_check": true,
+    "_hover_check_note": "true = 每顆先停在方塊上方，問對準了才往下",
+    "confirm_each_pick": true,
+    "max_rel_deg": 10.0,
+    "_max_rel_deg_note": "lerobot 安全限制：單一指令與目前角度最多差幾度",
+    "gripper_max_rel": 10.0,
+    "_gripper_max_rel_note": "夾爪單一指令與目前位置最多差多少 (0-100 刻度)。夾住方塊時 = 擠壓的力道：10 = 原本 (遙控錄製約 12.7)，5 = 約一半；太小方塊會滑掉。也限制夾爪開合速度 (每個控制週期最多動這麼多)。null = 跟 max_rel_deg 一樣",
+    "keep_torque": false,
+    "_keep_torque_note": "false = 程式結束關扭力 (手臂會軟掉，結束時必須在休息姿勢)",
+    "warn_reprojection_px": 3.0,
+    "skip_radius_mm": 15.0,
+    "_skip_radius_note": "跳過/夾不到的方塊，之後在這個半徑內的偵測都不再嘗試"
+  },
+  "record": {
+    "_note": "scripts/record_auto.py：用 IK 自動控制手臂錄 LeRobot 資料集 (ACT/VLA)。port/相機/安全設定沿用 real_run",
+    "repo_id": "group1/pick_place_auto",
+    "num_episodes": 10,
+    "task": "Pick up all the cubes respectively and place it in the red area.",
+    "_task_note": "跟 pick_place_P0_backup86 一樣的任務文字，兩份資料可以合併訓練",
+    "speed": 1.0,
+    "camera_key": "front",
+    "use_videos": true,
+    "settle_s": 0.5,
+    "_settle_note": "每段開頭與結尾在休息姿勢靜止錄幾秒"
+  },
+  "correction": {
+    "_note": "實機微調用 (base frame, mm: +x = 往前遠離手臂, +y = 手臂左邊)。先用懸停檢查/試夾量出固定偏差再填，預設 0",
+    "cube_xy_offset_mm": [
+      0.0,
+      0.0
+    ],
+    "_cube_note": "加到偵測到的方塊位置上：例如夾爪總是停在方塊前面 (靠手臂) 5 mm -> 填 [5, 0]",
+    "place_xy_offset_mm": [
+      0.0,
+      0.0
+    ],
+    "_place_note": "加到放置目標上：例如方塊總是放到格位往左 4 mm -> 填 [0, -4]"
+  },
+  "vision": {
+    "robot_mask_radius_mm": 45.0,
+    "robot_mask_tip_radius_mm": 25.0,
+    "_robot_mask_note": "遮掉手臂的半徑 (沿手臂)，指尖段縮到 tip 半徑；夾爪附近的方塊被遮掉就調小 tip，馬達被當成方塊就調大",
+    "red_zone_exclude_scale": 1.25,
+    "_red_zone_exclude_note": "偵測方塊時遮掉紅框 (放大倍率)，避免把紅框內已放好的方塊再夾一次",
+    "red_zone_max_dist_mm": 80.0,
+    "_red_zone_max_dist_note": "紅框偵測結果離 place.center_marker_mm 超過這個距離就不採用 (改用設定位置)",
+    "slot_clear_mm": 3.0
+  },
+  "_note": "單位 mm / deg。標 TODO 的值是猜的，請用實際量測值取代。座標系：手臂底座 shoulder_pan 轉軸正下方的桌面為原點，+x 往前(遠離手臂)，+y 往手臂的左邊，+z 往上。",
+  "image": {
+    "width": 640,
+    "height": 480
+  },
+  "markers": {
+    "dictionary": "DICT_4X4_50",
+    "size_mm": 45.0,
+    "_up_dir_note": "ArUco 圖案的『上方』在 base frame 的方向。實際印出來的 marker 圖案跟卡片上的↑箭頭相差 180 度 (corner 0 在畫面右下)，所以是 +x",
+    "up_dir": [
+      1.0,
+      0.0
+    ],
+    "_layout_note": "使用者量測，以『從手臂後方往前看』的左右上下描述 (左 = 手臂左邊 = 畫面右，下 = 靠手臂 = 畫面上)。layout_mm = 每個 marker 黑框在畫面左上角的位置。marker frame 原點 = ID3 畫面左上角，x = 遠離手臂 (畫面往下)，y = 手臂左邊 (畫面往右)。左緣間距 370 / 上緣間距 330 不受左右定義影響，假設四個排成矩形",
+    "layout_mm": {
+      "3": [
+        0.0,
+        0.0
+      ],
+      "2": [
+        0.0,
+        370.0
+      ],
+      "1": [
+        330.0,
+        0.0
+      ],
+      "0": [
+        330.0,
+        370.0
+      ]
+    },
+    "_base_note": "shoulder_pan 轉軸在 marker frame 的位置 + 手臂相對 marker 矩形的旋轉。使用者量測 (2026-12-02 確認)：從手臂後方往前看，轉軸距 ID2 左緣 (= 畫面右緣, y=415) 205 mm、切齊 ID2 下緣 (= 靠手臂那側, x=0) => (0, 210)。fit_base_from_dataset.py 自由擬合得 (4.4, 214.6)，差 6 mm；固定量測值後 yaw 與夾取偏移用資料擬合 (calib/base_fit_measured.json)",
+    "pan_axis_in_marker_mm": [
+      0.0,
+      210.0
+    ],
+    "base_yaw_deg": 7.9
+  },
+  "cube": {
+    "size_mm": 30.0,
+    "max_gray": 90,
+    "min_area_ratio": 0.5,
+    "max_area_ratio": 2.5,
+    "min_fill": 0.6,
+    "work_area_margin_mm": 20.0,
+    "_work_note": "偵測範圍 = 四個 marker 中心連成的四邊形，往外擴半個 marker + work_area_margin_mm；黑色 marker 本身會被遮掉"
+  },
+  "place": {
+    "_note": "紅色區域：優先用顏色偵測；偵測不到時用 fallback_mm (base frame)。使用者量測：約 100 x 50 mm，左緣在 ID2 左緣往中間 5 mm",
+    "release_z_mm": 7.0,
+    "release_open": 40.0,
+    "release_s": 1.5,
+    "release_pitch_deg": -95.0,
+    "_release_pitch_note": "放置時 (紅框上方 -> 往下 -> 放開 -> 往上) 固定的夾爪角度：-90 = 垂直往下；< -90 = 夾爪尖端往手臂那邊收 (固定夾爪往紅線那邊斜、活動夾爪比較直)，讓打開的活動夾爪不要把方塊帶走 (實機放開時方塊會往活動夾爪那邊移 5-8 mm)。拿掉這個欄位 = 跟原本一樣自動選最垂直的角度；到不了時也自動改用那個角度",
+    "_release_note": "放開方塊：夾爪在 release_s 秒內開到 release_open (0-100)。原本是 0.6 秒開到 gripper_open，張得太快會把方塊往活動夾爪那邊彈出去 (遙控錄製放開約 54/秒；0.6 秒開到 100 約 167/秒)。release_open 只要比夾住方塊時 (~15) 大一些就放得開",
+    "close_empty_at": 0.5,
+    "_close_empty_note": "放開方塊、退到紅框上方之後，空夾爪在回休息姿勢途中的哪裡合起來 (0 = 紅框上方，1 = 休息姿勢)；手臂停住再合。v6 在紅框上方合，合的途中夾爪讀值經過夾著方塊時的 ~15，ACT 以為還拿著方塊又放一次 (v6 trial 25)。拿掉 = 原本 (紅框上方合)",
+    "align_to_zone": true,
+    "_align_note": "true = 放下前轉手腕，讓方塊的邊跟紅框的邊平行 (轉不到時維持原本角度)；false = 夾起時什麼角度就什麼角度放",
+    "slot_margin_mm": 10.0,
+    "slot_min_gap_mm": 15.0,
+    "first_slot_shift_mm": 0.0,
+    "second_slot_shift_mm": -5.0,
+    "_second_slot_note": "第二格 (離手臂遠那側，後放) 往紅框遠邊移幾 mm；負數 = 往中間移",
+    "_first_slot_note": "第一格 (靠手臂那側，先放) 再往紅框靠手臂的邊移幾 mm，避免第一顆放太中間佔到第二格。5 = 方塊邊離紅框邊剩約 5 mm；放出框就調小。原本 10 是為了 dark 模式 (第一顆太中間會被當成兩格都佔用)；改用 count 後改成 0 (方塊邊離紅框邊 10 mm)",
+    "slot_mode": "count",
+    "_slot_mode_note": "怎麼決定放哪一格。count = 找紅框裡的方塊：0 顆放靠手臂那格；1 顆放離它遠的那格，太近就再往紅框邊推 (至少隔 size + slot_min_gap_mm*0.6)，推到紅框邊還不夠 = 放不下；2 顆以上 = 滿了。dark = 舊方法：每格方塊頂面範圍的黑色像素比例 > slot_max_dark 就算佔用 (第一顆放偏 2 mm 就可能兩格都算佔用)",
+    "slot_max_dark": 0.06,
+    "_slot_dark_note": "格位上方方塊頂面範圍內黑色像素比例 > 這個值 = 已有方塊 (模擬：空格通常 <= 0.015，隔壁格方塊偏 7 mm 時可到 0.042；有方塊 >= 0.42；真實錄製結束畫面 >= 0.095。手放的方塊只侵入格位 5 mm 以內時可能看不出來)",
+    "_slot_note": "每顆方塊放在紅框內不同格位 (沿長邊排列，方塊間距 >= slot_min_gap_mm，離紅框邊 >= slot_margin_mm)，避免疊放。100 mm 長邊 -> 2 格",
+    "size_mm": [
+      100.0,
+      50.0
+    ],
+    "center_marker_mm": [
+      201.3,
+      383.8
+    ],
+    "_center_note": "紅框中心在 marker frame。2026-12-15 改成 12-10 實機照片 (selfcal) 量到的紅框中心 = base (223.3, 144.5)；原本 [211.5, 390.9] 是早期錄製影像偵測的中位數，模擬的紅框因此比實際遠約 11 mm。實機每次都重新偵測紅框，這個值只是偵測的參考位置；模擬用它擺紅框。使用者量測：紅框左緣 (手臂視角，= 畫面右緣) 在 ID2 左緣 (y=415) 往中間 5 mm，寬 50 mm => 中心 y≈385，與偵測 390.9 差 6 mm"
+  },
+  "robot": {
+    "calibration_file": "learning\\data\\sim_pick_v8_calibration.json",
+    "calibration_fallback": "~/.cache/huggingface/lerobot/calibration/robots/so_follower/my_awesome_follower_arm.json",
+    "_calibration_note": "先用 calibration_file (lerobot 校正時存的，在 ~/.cache)；這台電腦沒有時改用 calibration_fallback (同一隻手臂的副本，用來產生模擬資料 / IK 關節範圍；不在 git 裡，自己複製過去)。重新校正手臂後，把新的檔案也複製到 config/calibration/",
+    "limit_margin_deg": 3.0,
+    "gripper_open": 95.0,
+    "gripper_closed": 0.0,
+    "urdf": "assets/so101/so101_new_calib.urdf",
+    "_urdf_note": "官方 SO-ARM100 so101_new_calib.urdf：關節零點/方向 = lerobot 校正後的角度 (deg)。正 pan = 往手臂右邊 (-y)",
+    "_gripper_note": "lerobot gripper RANGE_0_100：0 = 閉合 (錄製資料中靜止時 ~1.4)，100 = 張到最大。gripper_open = 夾之前張開多少 (95：不要頂到極限)",
+    "gripper_holding_min": 5.0,
+    "_gripper_holding_note": "實機：夾爪合上後讀值低於這個 = 沒夾到東西 (空夾 ~1.4，夾住 30 mm 方塊 ~15)",
+    "grasp_offset_tip_mm": [
+      -27.5,
+      -1.4
+    ],
+    "_grasp_offset_note": "方塊中心相對 URDF gripper_frame_link 的位移 (tip frame x,y)。原本 [-35, -4.4] 由錄製資料擬合；2026-12 換了新夾爪後實機調成 [-20, -1.4] (對準馬達下方；舊值會讓方塊被推到旁邊)；ACT 實機用 -20 夾爪尖會戳到方塊、-35 會推歪方塊，所以 v5 取中間 [-27.5, -1.4]。sim_pick_v3 = [-35, -4.4]，v4 = [-20, -1.4]，v5 = [-27.5, -1.4]",
+    "rest_q": {
+      "shoulder_pan": 7.3,
+      "shoulder_lift": -103.5,
+      "elbow_flex": 93.3,
+      "wrist_flex": 65.3,
+      "wrist_roll": 8.4,
+      "gripper": 1.4
+    },
+    "_rest_note": "錄製資料的休息姿勢 (拍照時手臂在這裡，用來遮掉手臂避免黑色馬達被當成方塊)",
+    "held_offset_tip_mm": [
+      -13.0,
+      -3.0
+    ],
+    "_held_offset_note": "夾緊後方塊中心相對 gripper_frame_link 的位置 (tip frame x,y)：活動夾爪把方塊推到固定夾爪內側，所以跟 grasp_offset_tip_mm (夾之前張開時對準的點) 不同。放置時用這個。數值由 MuJoCo 模擬量得 (scripts/mj_run.py)"
+  },
+  "motion": {
+    "home_tip_mm": [
+      150.0,
+      0.0,
+      150.0
+    ],
+    "hover_z_mm": 70.0,
+    "pre_grasp_z_mm": 45.0,
+    "grasp_z_mm": -2.0,
+    "lift_z_mm": 70.0,
+    "pick_lift_z_mm": 100.0,
+    "open_in_transit": true,
+    "open_wait_offset_mm": 50.0,
+    "open_above_z_mm": 60.0,
+    "_open_above_note": "v8：前往方塊時先從休息姿勢往上抬 (夾爪關著)，夾取點高於這個高度才下張開指令。v8a 一離開休息姿勢就張開，張開的夾爪在低處掃到離底座 130 mm 內的方塊 (失敗率 4.9%，v7 1.3%)。拿掉 = 途中一路張開",
+    "_v8_note": "v8：open_in_transit = 夾爪在前往方塊途中 (to_cube) 就張開，還沒開完就停住等開完 (等的位置 = 方塊上方 hover_z_mm 再水平偏 open_wait_offset_mm，先往底座方向、到不了改兩側、再往外；不在夾住後抬起的那條直線上)，開完再水平移到方塊正上方往下；夾住後到紅框上方之間不再有張開夾爪的階段。pick_lift_z_mm = 夾住後抬到這個高度 (原本 = lift_z_mm 70，跟等夾爪的 hover 同一個姿勢，ACT 會把『抬起結束』當成『準備張開』而放掉方塊，PROJECT.md 5.1)；先沿原本的直線抬到 lift_z_mm，再往上，夾取角度到不了時改用其他角度。紅框上方高度仍是 lift_z_mm。拿掉這兩個 = v7 以前的流程",
+    "step_mm": 5.0,
+    "fps": 30,
+    "preferred_pitch_deg": -90.0,
+    "min_pitch_deg": -90.0,
+    "max_pitch_deg": -40.0,
+    "max_joint_step_deg": 8.0
+  },
+  "camera_p0": {
+    "_note": "從真實影像 (P0) 用 selfcal 估出的相機：焦距 ~845 px、在 base frame 的位置、看向的桌面點。模擬的 basic 相機用這個",
+    "focal_px": 845.0,
+    "center_mm": [
+      498.0,
+      -10.0,
+      1032.0
+    ],
+    "look_at_mm": [
+      173.0,
+      -18.0,
+      0.0
+    ]
+  },
+  "sim": {
+    "_note": "只影響 MuJoCo (資料產生、模擬驗證)；舊資料集的設定檔沒有這段 = 原本的模擬",
+    "jaw_speed_units_s": [
+      35.0,
+      65.0
+    ],
+    "_jaw_speed_note": "模擬夾爪最快每秒動幾個刻度 (0-100)，每段隨機取 [最小, 最大]。實機 12-15 紀錄約 40-60/秒；原本模擬幾乎瞬間到位。另外跟 lerobot 一樣把夾爪指令夾在目前位置 ± real_run.gripper_max_rel",
+    "gripper_wait": true,
+    "_gripper_wait_note": "示範 (IK) 時每個夾爪動作 (open_max/close/release/close_empty) 做完後，手臂停住、繼續送同一格，直到夾爪真的停下來 (到目標或被方塊擋住)，同 scripts/run_real.py 的 Arm.wait_gripper",
+    "cube_fit": "edges",
+    "_cube_fit_note": "模擬的方塊偵測：edges = 跟實機 run_real 一樣，用頂面邊線算角度、再對位置 (refine_cubes)；iou = 原本的輪廓比對",
+    "rest_arm_clear_mm": 27.0,
+    "_rest_arm_clear_note": "方塊中心離休息姿勢手臂 (低於 45 mm 的部分，MuJoCo 網格) 至少這麼遠才會生成 (方塊半對角 21.2 + 餘量)；v6 驗證有方塊生成在夾爪上。拿掉 = 不檢查"
+  }
+}

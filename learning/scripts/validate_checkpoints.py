@@ -105,13 +105,21 @@ def main():
                       "eval_loss": losses.get(step),
                       "extra_segments": s.get("extra_segments"), "timeouts": s.get("timeouts"),
                       "grasp_err": s.get("grasp_err"), "place_err": s.get("place_err"), "eval_parts": parts.get(step),
+                      "reopen": s.get("reopen"),
                       "minutes": round((time.time() - t0) / 60, 1)}
         r = rows[step]
         print(f"step {step:6d}: trials {r['success']}/{r['trials']}  cubes {r['cubes_placed']}/{r['cubes']}  "
               f"(center in zone {r.get('cubes_center')})  "
               f"grasp err mean/max {(r.get('grasp_err') or {}).get('mean_mm')}/{(r.get('grasp_err') or {}).get('max_mm')} mm  "
               f"place err mean/max {(r.get('place_err') or {}).get('mean_mm')}/{(r.get('place_err') or {}).get('max_mm')} mm  "
-              f"eval_loss {r['eval_loss']}  ({r['minutes']} min)", flush=True)
+              f"eval_loss {r['eval_loss']}  "
+              + (f"reopened near {r['reopen']['near']['reopened']}/{r['reopen']['near']['grasped']} far "
+                 f"{r['reopen']['far']['reopened']}/{r['reopen']['far']['grasped']}  " if r.get("reopen") else "")
+              + (f"max jaw cmd p95 near {r['reopen']['near']['max_cmd_p50_p95_max'][1]} far {r['reopen']['far']['max_cmd_p50_p95_max'][1]}  "
+                 f"dropped near {r['reopen']['near']['dropped']} far {r['reopen']['far']['dropped']}  "
+                 if r.get("reopen") and "dropped" in r["reopen"]["near"] and r["reopen"]["near"].get("max_cmd_p50_p95_max")
+                 and r["reopen"]["far"].get("max_cmd_p50_p95_max") else "")
+              + f"({r['minutes']} min)", flush=True)
         (out / "summary.json").write_text(json.dumps({"checkpoints": [rows[k] for k in sorted(rows)]}, indent=1))
 
     R = [rows[k] for k in sorted(rows)]

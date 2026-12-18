@@ -16,10 +16,24 @@ ACTION_NAMES = [f"{j}.pos" for j in JOINTS] + ["progress"]
 TRUE_NAMES = ["true_x_mm", "true_y_mm", "true_sin4yaw", "true_cos4yaw"]
 SEG_NAMES = ["pick_index", "cubes_left", "detect_err_mm"]
 
-# progress at the END of each planner phase (plan_pick_place's _phase labels, in order)
-PHASE_END = {"to_cube": 0.15, "descend": 0.20, "open_max": 0.25, "approach": 0.30, "close": 0.35,
+# progress at the END of each planner phase (plan_pick_place's _phase labels). phase_progress goes by
+# the order the phases come in the plan, so the values only have to rise in that order:
+#   v3-v7: to_cube, descend, open_max, approach, ...
+#   v8 (motion.open_in_transit): to_cube (jaw opening on the way), open_max (wait at the hover point
+#          until the jaw is fully open), descend, approach, ...
+# Both orders use this one table. v3-v7 datasets were labelled with the old values (descend 0.20,
+# open_max 0.25); nothing reads PHASE_END["descend"] / ["open_max"] at run time, so old models are not affected.
+PHASE_END_V7 = {"to_cube": 0.15, "descend": 0.20, "open_max": 0.25, "approach": 0.30, "close": 0.35,
+                "lift": 0.42, "to_place": 0.60, "lower": 0.65, "release": 0.72, "retreat": 0.78,
+                "return": 0.84, "close_empty": 0.88, "rest": 1.00}  # "return": place.close_empty_at (v7)
+PHASE_END = {"to_cube": 0.15, "open_max": 0.18, "descend": 0.24, "approach": 0.30, "close": 0.35,
              "lift": 0.42, "to_place": 0.60, "lower": 0.65, "release": 0.72, "retreat": 0.78,
-             "return": 0.84, "close_empty": 0.88, "rest": 1.00}  # "return": place.close_empty_at (v7)
+             "return": 0.84, "close_empty": 0.88, "rest": 1.00}
+# the run-time guards (GripHold, PlaceRollLock, run_real_policy.py hover / grip check) read only these phase
+# ends, which are the same in both tables, so v3-v7 and v8 models are handled alike without knowing which
+# table a model was trained with; only "descend" / "open_max" differ (dataset labels, never read at run time)
+RUNTIME_PHASES = ("to_cube", "close", "lift", "to_place", "retreat")
+assert all(PHASE_END[k] == PHASE_END_V7[k] for k in RUNTIME_PHASES), "a run-time phase end differs between v7 and v8"
 DONE_PROGRESS = 0.9
 PRE_HOLD_S = 0.3   # still at the photo pose before moving (progress 0)
 POST_HOLD_S = 0.5  # still at the photo pose after returning (progress 1)
@@ -42,8 +56,12 @@ def encode_target(xy, yaw_deg, grasp_roll, place_roll, slot_xy) -> np.ndarray:
 
 
 def phase_progress(frames) -> np.ndarray:
-    """Progress label of every planner frame: within a phase linear from the previous phase's end."""
+    """Progress label of every planner frame: within a phase linear from the previous phase's end.
+    The v8 table when "open_max" comes before "descend" (motion.open_in_transit), else the v3-v7 one."""
     ph = [f["_phase"] for f in frames]
+    table = PHASE_END
+    if "open_max" in ph and "descend" in ph and ph.index("descend") < ph.index("open_max"):
+        table = PHASE_END_V7
     out = np.zeros(len(ph), np.float32)
     i, lo = 0, 0.0
     while i < len(ph):
@@ -53,7 +71,7 @@ def phase_progress(frames) -> np.ndarray:
         if i == 0 and ph[i] == "rest":  # the planner's first frame = where the arm already is
             out[i:j] = 0.0
         else:
-            hi = PHASE_END.get(ph[i], lo)
+            hi = table.get(ph[i], lo)
             out[i:j] = lo + (hi - lo) * np.arange(1, j - i + 1) / (j - i)
             lo = hi
         i = j

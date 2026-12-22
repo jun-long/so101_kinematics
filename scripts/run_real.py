@@ -126,10 +126,10 @@ def zone_from_far_edge(img, per, cfg, guess_xy, outer_mm, window_mm=40.0, min_ed
     return c, {"far_edge_span_mm": round(span, 1), "width_seen_mm": round(v_hi - v_lo, 1), "center_v_from": how_v}
 
 
-def perceive_test(img, cfg, kin, q_state, method, zone_file, zone_xy_last, outer_mm):
+def perceive_test(img, cfg, kin, q_state, method, zone_file, zone_xy_last, outer_mm, calibrate=True):
     """perceive() + red zone rebuilt from the far edge; cubes are detected again with the rebuilt
-    zone masked out. Returns (per, zone_xy, how)."""
-    per = perceive(img, cfg, kin, q_state, method)
+    zone masked out. calibrate=False: the fixed P0 view. Returns (per, zone_xy, how)."""
+    per = perceive(img, cfg, kin, q_state, method, calibrate)
     if per.error:
         return per, zone_xy_last, "error"
     guess = zone_xy_last if zone_xy_last is not None else marker_to_base(cfg, cfg["place"]["center_marker_mm"])
@@ -643,6 +643,9 @@ def main():
     ap.add_argument("--image", default=None, help="use a saved photo instead of the camera (implies --dry-run)")
     ap.add_argument("--dry-run", action="store_true", help="do not connect the robot: detect + plan only")
     ap.add_argument("--method", default=None, choices=["auto", "homography", "selfcal", "dlt"])
+    ap.add_argument("--calibrate", action=argparse.BooleanOptionalAction, default=True,
+                    help="calibrate the camera view from the ArUco markers in every photo (default); "
+                         "--no-calibrate (ablation) = always the fixed P0 view, config/p0_view.json")
     ap.add_argument("--max-picks", type=int, default=None)
     ap.add_argument("--speed", type=float, default=None, help="x the config fps (0.5 = half speed)")
     ap.add_argument("--no-hover-check", action="store_true",
@@ -699,7 +702,8 @@ def main():
 
     # red zone: rebuilt from its far edge in every photo; the last good one is kept in
     # red_zone.json for photos where the far edge is not found
-    zone_file = Path(args.out) / "red_zone.json"
+    # (own file without calibration: those positions are off when the camera is not at P0)
+    zone_file = Path(args.out) / ("red_zone.json" if args.calibrate else "red_zone_nocalib.json")
     zone_xy, unreachable = None, []
     if args.reset_red_zone and zone_file.exists():
         zone_file.unlink()
@@ -717,7 +721,7 @@ def main():
             img = cam.grab()
             cv2.imwrite(str(out / f"pick{k + 1}_photo.png"), img)
             per, zone_xy, zone_how = perceive_test(img, cfg, kin, q_now, args.method, zone_file, zone_xy,
-                                                   args.zone_outer_mm)
+                                                   args.zone_outer_mm, args.calibrate)
             if per.error:
                 print("perception:", per.error)
                 log["picks"].append({"error": per.error})

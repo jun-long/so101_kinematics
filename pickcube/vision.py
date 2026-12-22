@@ -12,11 +12,15 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import cv2
 import numpy as np
 from scipy.optimize import least_squares
+
+P0_VIEW = Path(__file__).resolve().parents[1] / "config" / "p0_view.json"
 
 
 # ----------------------------------------------------------------------------- markers
@@ -231,6 +235,18 @@ def calibrate_view(
         else:
             raise ValueError(method)
     calib.reproj_px = float(np.mean(np.linalg.norm(calib.world_to_px(W) - U, axis=1)))
+    return calib
+
+
+def fixed_view(cfg: dict, method: str = "selfcal", image_size: tuple[int, int] = (640, 480)) -> ViewCalib:
+    """The view calibration of the P0 camera position (config/p0_view.json), the same for every photo:
+    what the programs use with --no-calibrate. Right only while the camera stands exactly at P0."""
+    d = json.loads(P0_VIEW.read_text())
+    if tuple(d["image_size"]) != tuple(image_size):
+        raise RuntimeError(f"fixed P0 view is for {d['image_size']} images, this one is {list(image_size)}")
+    mk = {int(k): np.asarray(v, np.float64) for k, v in d["markers_px"].items()}
+    calib = calibrate_view(mk, cfg, method, tuple(image_size))
+    calib.method = f"fixed P0 ({calib.method})"
     return calib
 
 

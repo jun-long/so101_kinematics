@@ -180,6 +180,9 @@ def main():
     ap.add_argument("--image", default=None, help="saved photo instead of the camera (implies --dry-run)")
     ap.add_argument("--dry-run", action="store_true", help="do not connect the robot: perception + env + one policy call")
     ap.add_argument("--method", default=None, choices=["auto", "homography", "selfcal", "dlt"])
+    ap.add_argument("--calibrate", action=argparse.BooleanOptionalAction, default=True,
+                    help="calibrate the camera view from the ArUco markers in every photo (default); "
+                         "--no-calibrate (ablation) = always the fixed P0 view, config/p0_view.json")
     ap.add_argument("--max-picks", type=int, default=None, help="max segments")
     ap.add_argument("--speed", type=float, default=None, help="x the config fps (0.5 = half speed)")
     ap.add_argument("--segment-seconds", type=float, default=20.0, help="timeout of one segment (at full speed)")
@@ -250,7 +253,8 @@ def main():
 
     # red zone: rebuilt from its far edge in every photo (scripts/run_real.py perceive_test); the last good
     # one is kept in red_zone.json for photos where the far edge is not found
-    zone_file = Path(args.out) / "red_zone.json"
+    # (own file without calibration: those positions are off when the camera is not at P0)
+    zone_file = Path(args.out) / ("red_zone.json" if args.calibrate else "red_zone_nocalib.json")
     zone_xy, unreachable = None, []
     if args.reset_red_zone and zone_file.exists():
         zone_file.unlink()
@@ -269,7 +273,7 @@ def main():
             img = cam.grab()
             cv2.imwrite(str(out / f"seg{k + 1}_photo.png"), img)
             per, zone_xy, zone_how = perceive_test(img, cfg, kin, q_now, args.method, zone_file, zone_xy,
-                                                   args.zone_outer_mm)
+                                                   args.zone_outer_mm, args.calibrate)
             if per.error:
                 print("perception:", per.error)
                 log["segments"].append({"error": per.error})

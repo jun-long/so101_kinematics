@@ -10,8 +10,8 @@ import numpy as np
 
 from .config import marker_to_base
 from .kinematics import SO101
-from .vision import (calibrate_view, detect_cubes, detect_markers, detect_red_zone, localize_cube, marker_masks_px,
-                     robot_mask_px)
+from .vision import (calibrate_view, detect_cubes, detect_markers, detect_red_zone, fixed_view, localize_cube,
+                     marker_masks_px, robot_mask_px)
 
 
 @dataclass
@@ -26,11 +26,17 @@ class Perception:
     robot_px: list = field(default_factory=list)  # image polygons of the arm (masked out)
 
 
-def perceive(img, cfg, kin: SO101, q_state: dict, method: str = "auto") -> Perception:
+def perceive(img, cfg, kin: SO101, q_state: dict, method: str = "auto", calibrate: bool = True) -> Perception:
+    """calibrate=False (ablation): the view is not calibrated from the markers of this photo; the fixed
+    P0 view (config/p0_view.json) is used instead, and the markers need not be visible."""
     mk = detect_markers(img, cfg)
-    if len(mk) < 4:
-        return Perception(mk, None, None, None, error=f"only markers {sorted(mk)} visible")
-    calib = calibrate_view(mk, cfg, method, (img.shape[1], img.shape[0]))
+    size = (img.shape[1], img.shape[0])
+    if calibrate:
+        if len(mk) < 4:
+            return Perception(mk, None, None, None, error=f"only markers {sorted(mk)} visible")
+        calib = calibrate_view(mk, cfg, method, size)
+    else:
+        calib = fixed_view(cfg, method, size)
     v = cfg.get("vision", {})
     prior = marker_to_base(cfg, cfg["place"]["center_marker_mm"])
     rz = detect_red_zone(img, calib, prior, max_dist_mm=v.get("red_zone_max_dist_mm", 80.0))

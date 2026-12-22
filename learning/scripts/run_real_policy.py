@@ -183,6 +183,9 @@ def main():
     ap.add_argument("--calibrate", action=argparse.BooleanOptionalAction, default=True,
                     help="calibrate the camera view from the ArUco markers in every photo (default); "
                          "--no-calibrate (ablation) = always the fixed P0 view, config/p0_view.json")
+    ap.add_argument("--flip-place-roll", action=argparse.BooleanOptionalAction, default=False,
+                    help="place with the jaw across the red outline's long side (wrist_roll ~ +47 / +54), so no "
+                         "finger goes between the two slots; default = the roll nearest the grasp's (often -43 / -36)")
     ap.add_argument("--max-picks", type=int, default=None, help="max segments")
     ap.add_argument("--speed", type=float, default=None, help="x the config fps (0.5 = half speed)")
     ap.add_argument("--segment-seconds", type=float, default=20.0, help="timeout of one segment (at full speed)")
@@ -302,7 +305,8 @@ def main():
                 print(f"red zone full ({slot_info}): stop")
                 break
             c = min(todo, key=lambda c: np.hypot(*c.xyz[:2]))
-            frames, info = plan_pick_place(kin, c.xyz, c.yaw_deg, place_target(cfg, slot), cfg)
+            frames, info = plan_pick_place(kin, c.xyz, c.yaw_deg, place_target(cfg, slot), cfg,
+                                           flip_place_roll=args.flip_place_roll)
             entry = {"red_zone": np.round(place_xy, 1).tolist(), "red_zone_how": zone_how,
                      "cube_xy": c.xyz[:2].round(1).tolist(), "cube_yaw": round(float(c.yaw_deg), 1),
                      "cube_fit": c.fit, "cube_iou_xy": np.round(c.iou_xy, 1).tolist(), "cube_iou_yaw": c.iou_yaw,

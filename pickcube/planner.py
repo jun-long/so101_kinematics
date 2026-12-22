@@ -139,8 +139,11 @@ def choose_slot_by_count(cfg, center_xy, cubes_xy) -> tuple[np.ndarray, bool]:
 
 # 【軌跡規劃主程式】一顆方塊從夾到放的整條軌跡。
 # 輸入：方塊 xyz / yaw、放置點 xy、設定檔。輸出：frames，每格 = 一個控制週期的 6 個關節指令
-def plan_pick_place(kin: SO101, cube_xyz, cube_yaw, place_xy, cfg, max_step_deg: float = 2.0):
-    """Returns (frames, info) or (None, reason). frames: [{'shoulder_pan.pos': .., ..., '_phase', '_tip'}]."""
+def plan_pick_place(kin: SO101, cube_xyz, cube_yaw, place_xy, cfg, max_step_deg: float = 2.0,
+                    flip_place_roll: bool = False):
+    """Returns (frames, info) or (None, reason). frames: [{'shoulder_pan.pos': .., ..., '_phase', '_tip'}].
+    flip_place_roll: place with the jaw closing axis across the red outline's long side (no finger between
+    the two slots) instead of whichever square-to-the-outline wrist roll is nearest the grasp's."""
     m, r = cfg["motion"], cfg["robot"]
     g_open, g_closed = float(r["gripper_open"]), float(r["gripper_closed"])
     fps = m["fps"]
@@ -246,6 +249,8 @@ def plan_pick_place(kin: SO101, cube_xyz, cube_yaw, place_xy, cfg, max_step_deg:
         jaw direction = a face normal); otherwise / if that is not reachable, the wrist roll is kept
         (other rolls are tried next, nearest first)."""
         r0 = cur()["wrist_roll"]
+        if flip_place_roll:
+            return place_q_across()
         if cfg["place"].get("align_to_zone", True):
             from .vision import marker_frame
 
@@ -270,6 +275,30 @@ def plan_pick_place(kin: SO101, cube_xyz, cube_yaw, place_xy, cfg, max_step_deg:
                 return res.q
             last = res.reason
         raise RuntimeError(f"IK failed above the red zone: {last}")
+
+    # --flip-place-roll：方塊每 90 度都一樣，所以跟紅框平行的手腕角度有好幾個，分成兩種：
+    #   夾爪開合方向跟長邊平行 (約 -43 / -36)：一根手指在兩格中間，會撞到已經放好的方塊
+    #   夾爪開合方向跟長邊垂直 (約 +47 / +54)：手指在短邊兩側，兩格中間沒有東西
+    # 這裡固定用垂直的那種 (有兩個、差 180 度，取離 0 最近的)，角度由 IK 依放置點算
+    def place_q_across():
+        """Above the red zone, jaw closing axis across the outline's long side; None = not reachable."""
+        from .vision import marker_frame
+
+        up, _ = marker_frame(cfg)  # up = along the long side
+        across = float(np.rad2deg(np.arctan2(up[1], up[0]))) + 90.0
+        lo, hi = kin.limits["wrist_roll"]
+        roll, q = 0.0, cur()
+        for _ in range(5):  # the arm pose depends (a little) on the roll and the other way round
+            res = held.ik(P["place_hover"], g_closed, None, pitch_deg=p_place, roll_q=roll, prev_q=q, tol_deg=3.0)
+            if not res.ok:
+                return None
+            q = res.q
+            d = (across - held.jaw_dir_world_deg(q) + 90) % 180 - 90  # the jaw axis is the same every 180 deg
+            if abs(d) < 0.2:
+                ok = held.ik(P["release"], g_closed, None, pitch_deg=p_place, roll_q=roll, prev_q=q, tol_deg=3.0).ok
+                return q if ok else None
+            roll = min((r for r in (roll + d - 180, roll + d, roll + d + 180) if lo <= r <= hi), key=abs)
+        return None
 
     def rise_point(z):
         """Straight above the rest pose's grasp point at height z (rest wrist roll, any tool pitch), or None."""
@@ -360,7 +389,10 @@ def plan_pick_place(kin: SO101, cube_xyz, cube_yaw, place_xy, cfg, max_step_deg:
         lift_top(frames.index(next(f for f in frames if f["_phase"] == "close")))
     # 放置：關節移動到紅框上方 (place_q 轉手腕讓方塊和紅框平行) -> 直線下降 -> 慢慢放開 -> 直線退回。
     # 這裡直線用 held (控制點 = 夾緊後方塊的位置)，所以對準格位的是方塊本身
-    joint_move(place_q(), "to_place")
+    q_place = place_q()
+    if q_place is None:
+        return None, f"red zone at ({px:.0f},{py:.0f}): the flipped place roll is not reachable"
+    joint_move(q_place, "to_place")
     cart_move(P["release"], p_place, "lower", held)
     # place.release_open / release_s: open only part way and slowly, so the jaw does not flick the cube
     # (defaults = the original: to gripper_open in 0.6 s)
